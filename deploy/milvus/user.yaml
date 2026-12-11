@@ -1,0 +1,4 @@
+# Overrides for the default milvus.yaml
+common:
+  security:
+    authorizationEnabled: true

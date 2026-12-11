@@ -1,0 +1,85 @@
+{
+  "range": "1h",
+  "step_seconds": 30,
+  "updated_at": "2026-12-07T12:00:00Z",
+  "sources": {
+    "prometheus": true,
+    "tei": true,
+    "milvus": true
+  },
+  "kpi": {
+    "codebases": 2,
+    "chunks": 31,
+    "clients_online": -1,
+    "clients_paired": 0,
+    "tokens_total": 1234,
+    "requests_total": 20,
+    "texts_total": 50,
+    "searches_total": 7,
+    "tokens_range": 4,
+    "requests_range": 3,
+    "searches_range": 2,
+    "chunks_range": 640,
+    "token_rate": 2.5,
+    "queue": 0,
+    "latency_p95_seconds": 0.25,
+    "writing_codebases": 1
+  },
+  "series": {
+    "token_rate": [
+      [
+        1796644770,
+        1.5
+      ],
+      [
+        1796644800,
+        2.5
+      ]
+    ],
+    "embed_per_min": [
+      [
+        1796644770,
+        1.5
+      ],
+      [
+        1796644800,
+        2.5
+      ]
+    ],
+    "search_per_min": [
+      [
+        1796644770,
+        1.5
+      ],
+      [
+        1796644800,
+        2.5
+      ]
+    ],
+    "insert_rate": [
+      [
+        1796644770,
+        1.5
+      ],
+      [
+        1796644800,
+        2.5
+      ]
+    ]
+  },
+  "codebases": [
+    {
+      "path": "D:\\Work\\A",
+      "collection": "collection_a",
+      "chunks": 11,
+      "write_rate": 2.5
+    },
+    {
+      "path": "D:\\Work\\Z",
+      "collection": "collection_z",
+      "chunks": 20,
+      "write_rate": 0
+    }
+  ],
+  "errors": {}
+}

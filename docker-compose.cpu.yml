@@ -1,0 +1,4 @@
+services:
+  embed:
+    image: ${TEI_CPU_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.8}
+    deploy: !reset null

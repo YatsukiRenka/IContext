@@ -1,0 +1,11 @@
+# Embedded etcd; only reachable inside the container (port 2379 is not published)
+listen-client-urls: http://0.0.0.0:2379
+advertise-client-urls: http://0.0.0.0:2379
+quota-backend-bytes: 4294967296
+auto-compaction-mode: revision
+auto-compaction-retention: '1000'
+# Milvus 3.0.7 reads etcd before the restarted single node has elected itself and panics on
+# "etcdserver: leader changed" (milvus-io/milvus#53144). A 1ms tick elects within 1-5ms, ahead of
+# that first read. Single member, no peers, so short timeouts cost nothing.
+heartbeat-interval: 1
+election-timeout: 5

@@ -1,0 +1,6 @@
+/data/
+/build/
+/dist/
+*.exe
+*.icontext-pair
+/web/node_modules/

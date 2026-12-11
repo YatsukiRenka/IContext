@@ -1,0 +1,32 @@
+# Scrapes only the series the dashboard uses; Milvus alone exports ~17k series.
+global:
+  scrape_interval: 10s
+  scrape_timeout: 5s
+
+scrape_configs:
+  - job_name: tei
+    static_configs: [{targets: ["icontext-embed:80"]}]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: te_(request_count|queue_size|request_input_length_sum|request_duration_bucket)
+        action: keep
+
+  - job_name: milvus
+    static_configs: [{targets: ["icontext-milvus:9091"]}]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: milvus_(proxy_insert_vectors_count|proxy_req_count)
+        action: keep
+      # keep milvus_proxy_req_count only for searches
+      - source_labels: [__name__, function_name]
+        regex: milvus_proxy_req_count;(?:Search|HybridSearch)
+        target_label: __tmp_keep
+        replacement: "1"
+      - source_labels: [__name__, __tmp_keep]
+        regex: milvus_proxy_req_count;
+        action: drop
+      - regex: __tmp_keep
+        action: labeldrop
+
+  - job_name: exporter
+    static_configs: [{targets: ["icontext-exporter:9200"]}]
