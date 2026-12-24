@@ -141,3 +141,5 @@ Third-party projects and their licenses are listed in [NOTICE.md](NOTICE.md).
 Copyright © 2026 Yatsuki Renka
 
 This project is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (AGPL-3.0-only). Contact the author on [GitHub](https://github.com/YatsukiRenka) to discuss separate closed-source licensing.
+
+The [request to Anthropic](ANTHROPIC.md) is voluntary and leaves the license terms unchanged.

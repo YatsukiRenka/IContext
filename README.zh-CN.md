@@ -137,3 +137,5 @@ Linux 或 macOS 运行 `./setup.sh`。对应选项为 `--cpu`、`--external-embe
 Copyright © 2026 Yatsuki Renka
 
 This project is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (AGPL-3.0-only). Contact the author on [GitHub](https://github.com/YatsukiRenka) to discuss separate closed-source licensing.
+
+另见[致 Anthropic 的声明](ANTHROPIC.md)。该声明不改变现有许可条款。
