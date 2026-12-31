@@ -3,10 +3,70 @@ package tunnel
 import (
 	"net"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
 )
+
+type clientActivity struct {
+	fingerprint string
+	name        string
+	remoteAddr  string
+	path        string
+	connected   bool
+	rttMeasured bool
+	rtt         time.Duration
+	openStreams int
+	bytesIn     atomic.Uint64
+	bytesOut    atomic.Uint64
+	lastSeenNS  atomic.Int64
+}
+
+func (activity *clientActivity) touch(at time.Time) {
+	next := at.UTC().UnixNano()
+	for {
+		current := activity.lastSeenNS.Load()
+		if next <= current {
+			return
+		}
+		if activity.lastSeenNS.CompareAndSwap(current, next) {
+			return
+		}
+	}
+}
+
+func (activity *clientActivity) recordTraffic(incoming bool, n int) {
+	if n <= 0 {
+		return
+	}
+	if incoming {
+		activity.bytesIn.Add(uint64(n))
+	} else {
+		activity.bytesOut.Add(uint64(n))
+	}
+	activity.touch(time.Now())
+}
+
+func (activity *clientActivity) snapshot() ClientSnapshot {
+	var lastSeen time.Time
+	if ns := activity.lastSeenNS.Load(); ns != 0 {
+		lastSeen = time.Unix(0, ns).UTC()
+	}
+	return ClientSnapshot{
+		Fingerprint: activity.fingerprint,
+		Name:        activity.name,
+		Connected:   activity.connected,
+		RemoteAddr:  activity.remoteAddr,
+		Path:        activity.path,
+		RTT:         activity.rtt,
+		RTTMeasured: activity.rttMeasured,
+		OpenStreams: activity.openStreams,
+		BytesIn:     activity.bytesIn.Load(),
+		BytesOut:    activity.bytesOut.Load(),
+		LastSeen:    lastSeen,
+	}
+}
 
 type ClientSnapshot struct {
 	Fingerprint string        `json:"fingerprint"`
@@ -25,11 +85,11 @@ type ClientSnapshot struct {
 // Snapshot includes previously connected clients and cumulative payload bytes.
 func (gateway *Gateway) Snapshot() []ClientSnapshot {
 	gateway.mu.Lock()
-	defer gateway.mu.Unlock()
 	snapshot := make([]ClientSnapshot, 0, len(gateway.activity))
 	for _, client := range gateway.activity {
-		snapshot = append(snapshot, client)
+		snapshot = append(snapshot, client.snapshot())
 	}
+	gateway.mu.Unlock()
 	sort.Slice(snapshot, func(left, right int) bool {
 		return snapshot[left].Fingerprint < snapshot[right].Fingerprint
 	})
@@ -37,10 +97,13 @@ func (gateway *Gateway) Snapshot() []ClientSnapshot {
 }
 
 func (gateway *Gateway) attach(session *gatewaySession) bool {
+	gateway.transitionMu.Lock()
+	defer gateway.transitionMu.Unlock()
 	gateway.mu.Lock()
-	defer gateway.mu.Unlock()
+	// Final synchronized lookup prevents missing a revoke racing session registration.
 	client, found := gateway.clients.Lookup(session.fingerprint)
 	if session.ctx.Err() != nil || !found || !client.Enabled {
+		gateway.mu.Unlock()
 		return false
 	}
 	if gateway.sessions[session.fingerprint] == nil {
@@ -48,84 +111,78 @@ func (gateway *Gateway) attach(session *gatewaySession) bool {
 	}
 	gateway.sessions[session.fingerprint][session] = struct{}{}
 	state := gateway.activity[session.fingerprint]
-	state.Fingerprint, state.Name = session.fingerprint, client.Name
-	state.Connected = true
-	state.RemoteAddr = session.conn.RemoteAddr().String()
-	state.Path = remotePath(session.conn.RemoteAddr())
-	state.RTT = 0
-	state.RTTMeasured = false
-	state.LastSeen = time.Now().UTC()
-	gateway.activity[session.fingerprint] = state
-	gateway.notifyClient(state)
+	if state == nil {
+		state = &clientActivity{fingerprint: session.fingerprint}
+		gateway.activity[session.fingerprint] = state
+	}
+	session.activity = state
+	state.name = client.Name
+	state.connected = true
+	state.remoteAddr = session.conn.RemoteAddr().String()
+	state.path = remotePath(session.conn.RemoteAddr())
+	state.rtt = 0
+	state.rttMeasured = false
+	state.touch(time.Now())
+	snapshot := state.snapshot()
+	listener := gateway.clientListener
+	gateway.mu.Unlock()
+	if listener != nil {
+		listener(snapshot)
+	}
 	return true
 }
 
 func (gateway *Gateway) detach(session *gatewaySession) {
+	gateway.transitionMu.Lock()
+	defer gateway.transitionMu.Unlock()
 	gateway.mu.Lock()
-	defer gateway.mu.Unlock()
 	sessions := gateway.sessions[session.fingerprint]
 	delete(sessions, session)
-	state := gateway.activity[session.fingerprint]
-	state.Connected = len(sessions) > 0
-	state.RTT = 0
-	state.RTTMeasured = false
+	state := session.activity
+	state.connected = len(sessions) > 0
+	state.rtt = 0
+	state.rttMeasured = false
 	for remaining := range sessions {
-		state.RemoteAddr = remaining.conn.RemoteAddr().String()
-		state.Path = remotePath(remaining.conn.RemoteAddr())
-		state.RTT = remaining.rtt
-		state.RTTMeasured = remaining.rttMeasured
+		state.remoteAddr = remaining.conn.RemoteAddr().String()
+		state.path = remotePath(remaining.conn.RemoteAddr())
+		state.rtt = remaining.rtt
+		state.rttMeasured = remaining.rttMeasured
 		break
 	}
 	if len(sessions) == 0 {
 		delete(gateway.sessions, session.fingerprint)
 	}
-	state.LastSeen = time.Now().UTC()
-	gateway.activity[session.fingerprint] = state
-	gateway.notifyClient(state)
-}
-
-func (gateway *Gateway) notifyClient(state ClientSnapshot) {
-	if gateway.clientListener != nil {
-		gateway.clientListener(state)
+	state.touch(time.Now())
+	snapshot := state.snapshot()
+	listener := gateway.clientListener
+	gateway.mu.Unlock()
+	if listener != nil {
+		listener(snapshot)
 	}
 }
 
 func (gateway *Gateway) beginStream(session *gatewaySession) bool {
-	gateway.mu.Lock()
-	defer gateway.mu.Unlock()
 	if session.ctx.Err() != nil || !gateway.clients.IsAllowed(session.fingerprint) {
 		return false
 	}
-	state := gateway.activity[session.fingerprint]
-	state.OpenStreams++
-	state.LastSeen = time.Now().UTC()
-	gateway.activity[session.fingerprint] = state
+	gateway.mu.Lock()
+	defer gateway.mu.Unlock()
+	if session.ctx.Err() != nil || session.revoked {
+		return false
+	}
+	if _, attached := gateway.sessions[session.fingerprint][session]; !attached {
+		return false
+	}
+	session.activity.openStreams++
+	session.activity.touch(time.Now())
 	return true
 }
 
 func (gateway *Gateway) endStream(session *gatewaySession) {
 	gateway.mu.Lock()
 	defer gateway.mu.Unlock()
-	state := gateway.activity[session.fingerprint]
-	state.OpenStreams--
-	state.LastSeen = time.Now().UTC()
-	gateway.activity[session.fingerprint] = state
-}
-
-func (gateway *Gateway) recordTraffic(session *gatewaySession, incoming bool, bytes int) {
-	if bytes == 0 {
-		return
-	}
-	gateway.mu.Lock()
-	defer gateway.mu.Unlock()
-	state := gateway.activity[session.fingerprint]
-	if incoming {
-		state.BytesIn += uint64(bytes)
-	} else {
-		state.BytesOut += uint64(bytes)
-	}
-	state.LastSeen = time.Now().UTC()
-	gateway.activity[session.fingerprint] = state
+	session.activity.openStreams--
+	session.activity.touch(time.Now())
 }
 
 func remotePath(address net.Addr) string {
@@ -138,19 +195,18 @@ func remotePath(address net.Addr) string {
 
 type meteredStream struct {
 	*yamux.Stream
-	gateway *Gateway
-	session *gatewaySession
+	activity *clientActivity
 }
 
 func (stream *meteredStream) Read(buffer []byte) (int, error) {
 	n, err := stream.Stream.Read(buffer)
-	stream.gateway.recordTraffic(stream.session, true, n)
+	stream.activity.recordTraffic(true, n)
 	return n, err
 }
 
 func (stream *meteredStream) Write(buffer []byte) (int, error) {
 	n, err := stream.Stream.Write(buffer)
-	stream.gateway.recordTraffic(stream.session, false, n)
+	stream.activity.recordTraffic(false, n)
 	return n, err
 }
 

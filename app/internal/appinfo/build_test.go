@@ -33,7 +33,7 @@ func TestDisplayVersion(t *testing.T) {
 	}
 	BuildID = "20261208.052100"
 	local := time.Date(2026, 12, 8, 5, 21, 0, 0, time.UTC).Local().Format("2006-01-02 15:04")
-	if got, want := DisplayVersion(), "0.1.0 \u00b7 \u6784\u5efa "+local; got != want {
+	if got, want := DisplayVersion(), "0.2.0 \u00b7 \u6784\u5efa "+local; got != want {
 		t.Fatalf("DisplayVersion() = %q, want %q", got, want)
 	}
 }

@@ -64,6 +64,10 @@ Inspect the failed folder and error detail in Client, confirm the selected conne
 
 SmartScreen or antivirus software may flag an unsigned build. Verify the download source and any published checksum or signature. The package embeds frp, can request UAC approval for a firewall rule, and supports self-updates. For a local source build, inspect the repository and use app/scripts/build.ps1. If an update fails its health check, inspect the reported failure and use the supported rollback path instead of manually replacing files.
 
+## Reopening from the system tray takes a moment
+
+To reduce idle memory usage, IContext reclaims its WebView2 window after 15 seconds in the system tray. Reopening creates a fresh window and typically takes about 0.5–1.5 seconds. WebView2 launch failures are non-fatal, so background gateway and client services stay active in the tray while you inspect or repair the WebView2 runtime.
+
 ## Headless mode exits or times out
 
 Use the application's documented headless option with a bounded timeout and an isolated data directory for automation. Check validation errors on stderr and confirm that the selected service endpoints are reachable. Do not reuse production credentials or pairing files in an automated test environment.

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"time"
 )
 
@@ -192,19 +191,8 @@ func seriesTask(key, expression string, destination *[]Point) queryTask {
 
 func codebaseTasks(dashboard *Dashboard, rates map[string]float64) []queryTask {
 	return []queryTask{
-		{key: "codebases", expression: "max by (codebase_path, collection_name) (icontext_collection_rows)", apply: func(samples []Sample) error {
-			for _, sample := range samples {
-				if len(sample.Values) > 0 {
-					dashboard.Codebases = append(dashboard.Codebases, Codebase{Path: sample.Metric["codebase_path"], Collection: sample.Metric["collection_name"], Chunks: sample.Values[0][1]})
-				}
-			}
-			sort.Slice(dashboard.Codebases, func(left, right int) bool {
-				a, b := dashboard.Codebases[left], dashboard.Codebases[right]
-				if a.Path == b.Path {
-					return a.Collection < b.Collection
-				}
-				return a.Path < b.Path
-			})
+		{key: "codebases", expression: codebaseInventoryExpr, apply: func(samples []Sample) error {
+			dashboard.Codebases = codebasesFromSamples(samples)
 			return nil
 		}},
 		{key: "codebases.write_rate", expression: "sum by (collection_name) (rate(milvus_proxy_insert_vectors_count[1m]))", apply: func(samples []Sample) error {

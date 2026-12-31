@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import { Badge, Button, Card, MessageBar, MessageBarBody, Tab, TabList, Tooltip } from "@fluentui/react-components";
 import { BoxRegular, CodeRegular, DatabaseRegular, DataUsageRegular, FolderRegular, GaugeRegular, InfoRegular, PeopleRegular, PlugDisconnectedRegular, SearchRegular, TimerRegular } from "@fluentui/react-icons";
 import { EmptyState, KpiCard, LiveBadge, SectionHeading } from "./components";
@@ -6,7 +7,9 @@ import type { ChartSeries } from "./charts";
 import { formatCompact, formatDecimal, formatNumber, timeLabel } from "./format";
 import { dashboardErrorMessage } from "./dashboard-error";
 import { useI18n } from "./i18n";
-import type { Dashboard, DashboardKPI, DashboardRange } from "./types";
+import type { Dashboard, DashboardKPI, DashboardRange, SeriesPoint } from "./types";
+
+const emptySeries: SeriesPoint[] = [];
 
 export function RangeSelector({ value, onChange }: { value: DashboardRange; onChange(range: DashboardRange): void }) {
   const { t } = useI18n();
@@ -29,14 +32,18 @@ export function DashboardKpis({ kpi, showClients = true }: { kpi: DashboardKPI; 
   </div>;
 }
 
-export function DashboardCharts({ data, range }: { data: Dashboard; range: DashboardRange }) {
+export const DashboardCharts = memo(function DashboardCharts({ data, range }: { data: Dashboard; range: DashboardRange }) {
   const { t, locale } = useI18n();
-  const token: ChartSeries[] = [{ name: "Token", data: data.series.token_rate ?? [] }];
-  const calls: ChartSeries[] = [
-    { name: "Embedding 请求", data: data.series.embed_per_min ?? [] },
-    { name: "代码搜索", data: data.series.search_per_min ?? [], color: "secondary", area: false },
-  ];
-  const inserts: ChartSeries[] = [{ name: "代码块写入", data: data.series.insert_rate ?? [] }];
+  const tokenData = data.series.token_rate ?? emptySeries;
+  const embedData = data.series.embed_per_min ?? emptySeries;
+  const searchData = data.series.search_per_min ?? emptySeries;
+  const insertData = data.series.insert_rate ?? emptySeries;
+  const token = useMemo<ChartSeries[]>(() => [{ name: "Token", data: tokenData }], [tokenData]);
+  const calls = useMemo<ChartSeries[]>(() => [
+    { name: "Embedding 请求", data: embedData },
+    { name: "代码搜索", data: searchData, color: "secondary", area: false },
+  ], [embedData, searchData]);
+  const inserts = useMemo<ChartSeries[]>(() => [{ name: "代码块写入", data: insertData }], [insertData]);
   const last = (series: ChartSeries) => series.data.at(-1)?.[1] ?? 0;
   const cards = [
     { title: "Token 吞吐", value: data.kpi.token_rate, unit: "tok/s", series: token, hint: "每秒处理的 Token 数" },
@@ -48,7 +55,7 @@ export function DashboardCharts({ data, range }: { data: Dashboard; range: Dashb
     <div className="chart-value">{formatDecimal(card.value, card.unit === "tok/s" ? 0 : 1, locale)}<span>{t(card.unit)}</span></div>
     <ChartLegend series={card.series} /><TimeChart series={card.series} range={range} label={card.title} unit={card.unit} />
   </Card>)}</div>;
-}
+});
 
 export function PreviewBadge({ preview }: { preview: boolean }) {
   const { t } = useI18n();

@@ -25,7 +25,7 @@ func (gateway *Gateway) measureRTT(session *gatewaySession, mux *yamux.Session) 
 func (gateway *Gateway) recordRTT(session *gatewaySession, rtt time.Duration) {
 	gateway.mu.Lock()
 	defer gateway.mu.Unlock()
-	if session.ctx.Err() != nil {
+	if session.ctx.Err() != nil || session.revoked {
 		return
 	}
 	if _, attached := gateway.sessions[session.fingerprint][session]; !attached {
@@ -33,12 +33,11 @@ func (gateway *Gateway) recordRTT(session *gatewaySession, rtt time.Duration) {
 	}
 	session.rtt = rtt
 	session.rttMeasured = true
-	state := gateway.activity[session.fingerprint]
+	state := session.activity
 	// A draining session must not overwrite the current path's latency.
-	if state.RemoteAddr == session.conn.RemoteAddr().String() {
-		state.RTT = rtt
-		state.RTTMeasured = true
+	if state.remoteAddr == session.conn.RemoteAddr().String() {
+		state.rtt = rtt
+		state.rttMeasured = true
 	}
-	state.LastSeen = time.Now().UTC()
-	gateway.activity[session.fingerprint] = state
+	state.touch(time.Now())
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"icontext/internal/folders"
 	"icontext/internal/indexer"
@@ -53,13 +54,18 @@ func TestFolderBindingsUseFakeCoreAndRememberPath(t *testing.T) {
 
 func TestFolderSourcesMergeServerSnapshotAndQueue(t *testing.T) {
 	service, settings, _, _, _ := fakeClientService()
-	settings.dashboard = metrics.Dashboard{Codebases: []metrics.Codebase{{Path: "D:\\Work\\remote", Chunks: 80}, {Path: "D:\\Work\\LOCAL\\", Chunks: 30}}}
-	service.Dashboard("1h")
+	settings.codebases = []metrics.Codebase{{Path: "D:\\Work\\remote", Chunks: 80}, {Path: "D:\\Work\\LOCAL\\", Chunks: 30}}
 	service.options.indexer = &fakeIndexer{rows: []indexer.LocalCodebase{{Path: "d:\\work\\local", Status: "indexed", Chunks: 24, Exists: true}, {Path: "D:\\Work\\bad", Status: "indexed", Exists: true}, {Path: "D:\\Work\\canceled", Status: "indexing", Exists: true}},
 		status: indexer.Status{State: indexer.Indexing, Path: "D:\\Work\\running", Queue: []string{"D:\\Work\\waiting"}, Recent: []indexer.Result{{Path: "D:\\Work\\bad", State: indexer.Failed}, {Path: "D:\\Work\\canceled", State: indexer.Canceled}}}}
 	records := map[string]folders.Record{}
 	for _, record := range service.folderSources() {
 		records[folders.Key(record.Path)] = record
+	}
+	if settings.dashboardRange != "" {
+		t.Fatal("folder sources depended on Dashboard()")
+	}
+	if settings.codebasesCalls != 1 {
+		t.Fatalf("inventory calls = %d, want 1", settings.codebasesCalls)
 	}
 	for _, test := range []struct {
 		name, state string
@@ -71,12 +77,45 @@ func TestFolderSourcesMergeServerSnapshotAndQueue(t *testing.T) {
 			t.Fatalf("%s = %+v", test.name, record)
 		}
 	}
-	if chunks, ok := service.serverIndexed("d:/work/REMOTE/"); !ok || chunks != 80 {
+	if chunks, ok := service.serverIndexed(t.Context(), "d:/work/REMOTE/"); !ok || chunks != 80 {
 		t.Fatal("server path identity mismatch")
 	}
-	settings.settings.ServerID = "another-server"
-	if _, ok := service.serverIndexed("D:\\Work\\remote"); ok {
-		t.Fatal("old server paths leaked across pairing")
+	// Inventory errors fall back cleanly without returning stale entries.
+	settings.codebasesErr = errors.New("offline")
+	if _, ok := service.serverIndexed(t.Context(), "D:\\Work\\remote"); ok {
+		t.Fatal("inventory failure returned stale server index")
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	before := settings.codebasesCalls
+	if _, ok := service.serverIndexed(canceled, "D:\\Work\\remote"); ok || settings.codebasesCalls != before {
+		t.Fatal("canceled lookup queried inventory")
+	}
+}
+
+func TestFolderSourcesBoundInventoryAndAvoidStaleAlreadyIndexed(t *testing.T) {
+	service, settings, _, _, _ := fakeClientService()
+	var hadDeadline bool
+	var remaining time.Duration
+	settings.codebasesFn = func(ctx context.Context) ([]metrics.Codebase, error) {
+		deadline, ok := ctx.Deadline()
+		hadDeadline = ok
+		remaining = time.Until(deadline)
+		return nil, errors.New("unavailable")
+	}
+	service.options.indexer = &fakeIndexer{
+		status: indexer.Status{
+			Recent: []indexer.Result{
+				{Path: "D:\\Work\\ghost", State: indexer.AlreadyIndexed, Chunks: 55},
+			},
+		},
+	}
+	records := service.folderSources()
+	if !hadDeadline || remaining <= 0 || remaining > folderInventoryTimeout+100*time.Millisecond {
+		t.Fatalf("folder inventory budget wrong: deadline=%t remaining=%s", hadDeadline, remaining)
+	}
+	if len(records) != 0 {
+		t.Fatalf("stale server-only AlreadyIndexed resurrected: %+v", records)
 	}
 }
 

@@ -21,6 +21,7 @@ type clientCore interface {
 	Stop()
 	Status() clientapp.Status
 	Dashboard(string) (metrics.Dashboard, error)
+	CodebaseInventory(context.Context) ([]metrics.Codebase, error)
 	Settings() config.Client
 	SessionChanges() <-chan struct{}
 	CheckUpdate(context.Context, string) (update.Manifest, bool, error)
@@ -64,55 +65,64 @@ type folderManager interface {
 }
 
 type serviceOptions struct {
-	core          clientCore
-	indexer       indexManager
-	folders       folderManager
-	mcp           mcpManager
-	migration     migrationSystem
-	autostart     autostartManager
-	pickPairing   func() ([]byte, error)
-	readLogs      func() ([]string, error)
-	readIndexLogs func() ([]string, error)
-	openData      func() error
-	openInstall   func() error
-	launchUpdate  func(update.Manifest) error
-	canWrite      func(string) error
-	log           func(string)
-	executable    string
+	core               clientCore
+	indexer            indexManager
+	folders            folderManager
+	mcp                mcpManager
+	migration          migrationSystem
+	autostart          autostartManager
+	pickPairing        func() ([]byte, error)
+	readLogs           func() ([]string, error)
+	readIndexLogs      func() ([]string, error)
+	openData           func() error
+	openInstall        func() error
+	launchUpdate       func(update.Manifest) error
+	reclaimHiddenProbe func()
+	canWrite           func(string) error
+	log                func(string)
+	executable         string
+	now                func() time.Time
 }
 
 type ClientService struct {
-	updateRequests    chan bool
-	options           serviceOptions
-	mu                sync.Mutex
-	actions           sync.Mutex
-	mcpActions        sync.Mutex
-	ctx               context.Context
-	cancel            context.CancelFunc
-	workers           sync.WaitGroup
-	mcp               mcpreg.Status
-	migration         MigrationStatus
-	lastError         string
-	tray              trayController
-	events            *applog.Recorder
-	serverCodebases   []metrics.Codebase
-	codebasesServerID string
-	updateMu          sync.Mutex
-	updateStatus      UpdateStatus
-	updateManifest    update.Manifest
-	updateToken       string
-	updateHealthFile  string
-	updatedBuild      string
-	stopIndexOnIdle   bool
+	updateRequests     chan bool
+	migrationWake      chan struct{}
+	options            serviceOptions
+	mu                 sync.Mutex
+	actions            sync.Mutex
+	mcpActions         sync.Mutex
+	migrationMu        sync.Mutex
+	ctx                context.Context
+	cancel             context.CancelFunc
+	workers            sync.WaitGroup
+	mcp                mcpreg.Status
+	migration          MigrationStatus
+	migrationCheckedAt time.Time
+	migrationRunning   bool
+	migrationForce     bool
+	lastError          string
+	tray               trayController
+	events             *applog.Recorder
+	updateMu           sync.Mutex
+	updateStatus       UpdateStatus
+	updateManifest     update.Manifest
+	updateToken        string
+	updateHealthFile   string
+	updatedBuild       string
+	stopIndexOnIdle    bool
 }
 
 func newClientService(options serviceOptions) *ClientService {
 	if options.canWrite == nil {
 		options.canWrite = update.CanWrite
 	}
+	if options.now == nil {
+		options.now = time.Now
+	}
 	service := &ClientService{
 		updateStatus:   UpdateStatus{State: "latest", CurrentBuild: appinfo.BuildID},
 		updateRequests: make(chan bool, 4),
+		migrationWake:  make(chan struct{}, 1),
 		options:        options, ctx: context.Background(),
 		mcp:       mcpreg.Status{State: "checking"},
 		migration: MigrationStatus{Conflicts: []PortConflict{}},
@@ -134,15 +144,22 @@ func newClientService(options serviceOptions) *ClientService {
 func (service *ClientService) start(ctx context.Context) {
 	service.ctx, service.cancel = context.WithCancel(ctx)
 	service.ensureStarted()
-	service.workers.Add(3)
-	go service.checkLoop(15*time.Second, service.refreshMigration)
+	service.mu.Lock()
+	service.migrationRunning = true
+	service.migrationForce = true
+	service.mu.Unlock()
+	service.workers.Add(4)
+	go service.migrationLoop()
 	go service.checkLoop(30*time.Second, service.refreshMCP)
 	go service.checkLoop(2*time.Second, service.refreshAutoRepair)
-	service.workers.Add(1)
 	go service.updateLoop()
+	service.requestMigrationRefresh(true)
 }
 
 func (service *ClientService) stop() {
+	service.mu.Lock()
+	service.migrationRunning = false
+	service.mu.Unlock()
 	if service.cancel != nil {
 		service.cancel()
 	}
@@ -168,13 +185,100 @@ func (service *ClientService) checkLoop(interval time.Duration, refresh func(con
 	}
 }
 
+func (service *ClientService) now() time.Time {
+	if service.options.now != nil {
+		return service.options.now()
+	}
+	return time.Now()
+}
+
+func (service *ClientService) migrationStaleLocked(now time.Time) bool {
+	if !service.migration.Checked || service.migrationCheckedAt.IsZero() {
+		return true
+	}
+	return !now.Before(service.migrationCheckedAt.Add(migrationCooldown(service.migration)))
+}
+
+func (service *ClientService) requestMigrationRefresh(force bool) {
+	service.mu.Lock()
+	if !service.migrationRunning {
+		service.mu.Unlock()
+		return
+	}
+	if force {
+		service.migrationForce = true
+	} else if !service.migrationStaleLocked(service.now()) {
+		service.mu.Unlock()
+		return
+	}
+	select {
+	case service.migrationWake <- struct{}{}:
+	default:
+	}
+	service.mu.Unlock()
+}
+
+func (service *ClientService) migrationLoop() {
+	defer service.workers.Done()
+	for {
+		select {
+		case <-service.ctx.Done():
+			return
+		case <-service.migrationWake:
+			service.runQueuedMigration(service.ctx)
+		}
+	}
+}
+
+func (service *ClientService) runQueuedMigration(parent context.Context) {
+	service.migrationMu.Lock()
+	defer service.migrationMu.Unlock()
+	if parent.Err() != nil {
+		return
+	}
+	service.mu.Lock()
+	forced := service.migrationForce
+	service.migrationForce = false
+	shouldRun := forced || service.migrationStaleLocked(service.now())
+	service.mu.Unlock()
+	if !shouldRun {
+		return
+	}
+	service.inspectMigrationLocked(parent, 0)
+}
+
 func (service *ClientService) refreshMigration(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	service.migrationMu.Lock()
+	defer service.migrationMu.Unlock()
+	service.mu.Lock()
+	service.migrationForce = false
+	service.mu.Unlock()
+	service.inspectMigrationLocked(parent, 0)
+}
+
+func (service *ClientService) diagnoseBindFailure(parent context.Context, err error, bindErr *clientapp.ListenerBindError) error {
+	service.migrationMu.Lock()
+	defer service.migrationMu.Unlock()
+	service.mu.Lock()
+	service.migrationForce = false
+	service.mu.Unlock()
+	owners := service.inspectMigrationLocked(parent, bindErr.Port)
+	return annotateBindError(err, bindErr, owners)
+}
+
+// Caller must hold migrationMu and must not hold service.mu.
+func (service *ClientService) inspectMigrationLocked(parent context.Context, extraPort int) []portOwner {
+	ctx, cancel := context.WithTimeout(parent, migrationInspectTimeout)
 	defer cancel()
-	status := inspectMigration(ctx, service.options.migration, service.options.core.Settings())
+	status, owners := inspectMigrationAttempt(ctx, service.options.migration, service.options.core.Settings(), extraPort)
+	if parent.Err() != nil {
+		return nil
+	}
 	service.mu.Lock()
 	service.migration = status
+	service.migrationCheckedAt = service.now()
 	service.mu.Unlock()
+	return owners
 }
 
 func (service *ClientService) refreshMCP(parent context.Context) {

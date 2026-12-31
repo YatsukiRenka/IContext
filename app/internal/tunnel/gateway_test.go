@@ -227,6 +227,10 @@ func TestHundredConcurrentStreams(t *testing.T) {
 		t.Fatalf("concurrent open counts: client=%d server=%d", count, serverCount)
 	}
 	eventually(t, time.Second, func() bool { return session.Streams() == 0 && fixture.snapshot(t).OpenStreams == 0 })
+	state := fixture.snapshot(t)
+	if state.BytesIn != 1000 || state.BytesOut != 1000 {
+		t.Fatalf("aggregate payload totals: in=%d out=%d; want 1000", state.BytesIn, state.BytesOut)
+	}
 }
 
 func concurrentRoundTrip(session *Session, index int, ready, results chan<- error, release <-chan struct{}) {

@@ -5,6 +5,7 @@
 ## 仓库目录
 
 - app/：Go 桌面版 Server、Client，以及 React/Vite Web UI。
+- app/third_party/wails-v3 与 app/third_party/patches/：带生命周期补丁的 Wails v3.1.0 运行时，用于显式释放 COM/GDI 资源并将 WebView2 初始化失败设为非致命错误。
 - deploy/：Milvus、监控、exporter、Grafana 和 frp 模板。
 - docker-compose.yml 与 docker-compose.cpu.yml：统一 GPU 和 CPU 服务栈。
 - setup.ps1 与 setup.sh：启动和健康检查。
@@ -17,12 +18,12 @@
 在 app/ 中执行：
 
 ~~~bash
-gofmt -l .
+gofmt -l cmd internal scripts third_party
 go vet ./...
 go test -count=1 ./...
 ~~~
 
-gofmt -l . 不应输出文件名。测试覆盖配置迁移、Windows DPAPI、配对、发现、TLS 隧道选路、索引、更新和 headless 模式。
+gofmt 不应输出任何文件名，检查范围包含 app/ 下的 Go 源码与内置 Wails 运行时。测试覆盖配置迁移、Windows DPAPI、配对、发现、TLS 隧道选路、索引、更新、桌面壳生命周期和 headless 模式。
 
 ## Web 检查
 

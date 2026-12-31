@@ -71,3 +71,15 @@ func TestGUIRejectsHeadlessOnlyAndUnexpectedFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestServerShellOptionsKeepProbeDisabled(t *testing.T) {
+	service, _, _, _ := testService(t)
+	fg := shellOptions(launchOptions{dataDir: t.TempDir(), minimized: false}, service)
+	if fg.StartHidden || fg.WarmStartHidden || fg.Name != appName || fg.Assets == nil {
+		t.Fatalf("foreground options = %+v", fg)
+	}
+	bg := shellOptions(launchOptions{dataDir: t.TempDir(), minimized: true}, service)
+	if !bg.StartHidden || bg.WarmStartHidden || bg.Name != appName || bg.Assets == nil {
+		t.Fatalf("minimized options = %+v", bg)
+	}
+}

@@ -14,11 +14,9 @@ import (
 	"icontext/internal/applog"
 	"icontext/internal/config"
 	"icontext/internal/discovery"
-	"icontext/internal/metrics"
 	"icontext/internal/pairing"
 	"icontext/internal/pathsel"
 	"icontext/internal/relay"
-	"icontext/internal/tunnel"
 	"icontext/internal/update"
 )
 
@@ -40,8 +38,8 @@ type App struct {
 	events         *applog.Recorder
 	onPath         func(pathsel.Status)
 	sessionChanges chan struct{}
-	metrics        *metrics.Client
-	metricsSession *tunnel.Session
+	dashboardMu    sync.Mutex
+	dashboard      *dashboardPool
 	rttSamplesMS   []float64
 }
 
@@ -156,6 +154,7 @@ func (app *App) stop() {
 		app.run.Close()
 		app.run = nil
 	}
+	app.retireDashboardPool()
 }
 
 func (app *App) UpdateSettings(next config.Client) error {

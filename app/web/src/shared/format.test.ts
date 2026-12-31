@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatBuild, formatCompact, formatDecimal, formatNumber } from "./format";
+import { formatBuild, formatCompact, formatDecimal, formatNumber, formatVersionLabel } from "./format";
+import { translate } from "./i18n";
 
 describe("Chinese number formatting", () => {
   it.each([
@@ -46,5 +47,15 @@ describe("build labels", () => {
   it("leaves unknown values unchanged", () => {
     expect(formatBuild("dev")).toBe("dev");
     expect(formatBuild("")).toBe("");
+  });
+
+  it("localizes stamped build labels without altering plain versions", () => {
+    const enT = (key: string) => translate("en", key);
+    const zhT = (key: string) => translate("zh-CN", key);
+    expect(formatVersionLabel("0.2.0 · 构建 2026-12-31 17:05", enT)).toBe("0.2.0 · Build 2026-12-31 17:05");
+    expect(formatVersionLabel("0.2.0 · 构建 2026-12-31 17:05", zhT)).toBe("0.2.0 · 构建 2026-12-31 17:05");
+    expect(formatVersionLabel("0.2.0 · Build 2026-12-31 17:05", zhT)).toBe("0.2.0 · 构建 2026-12-31 17:05");
+    expect(formatVersionLabel("0.2.0", enT)).toBe("0.2.0");
+    expect(formatVersionLabel("0.2.0-dev", enT)).toBe("0.2.0-dev");
   });
 });

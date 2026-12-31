@@ -21,7 +21,7 @@ import (
 )
 
 func TestDashboardThroughRealGateway(t *testing.T) {
-	prometheus, queries := dashboardPrometheus(t)
+	prometheus, queries, conns := dashboardPrometheusWithConns(t)
 	server, client := dashboardCores(t, strings.TrimPrefix(prometheus.URL, "http://"))
 	value, err := client.Dashboard("1h")
 	if err != nil || len(value.Errors) != 0 {
@@ -35,6 +35,9 @@ func TestDashboardThroughRealGateway(t *testing.T) {
 	}
 	if len(value.Series.TokenRate) != 2 || queries.Load() != 22 || len(client.Status().Listeners) != 0 {
 		t.Fatal("dashboard required local listeners or lost range data")
+	}
+	if got := conns.Load(); got == 0 || got > 6 {
+		t.Fatalf("tunneled dashboard opened %d backend TCP connections; want 1..6", got)
 	}
 	cached, err := client.Dashboard("1h")
 	if err != nil || !cached.UpdatedAt.Equal(value.UpdatedAt) || queries.Load() != 22 {
@@ -133,8 +136,15 @@ func TestStatusSamplesRTTOncePerPoll(t *testing.T) {
 
 func dashboardPrometheus(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
+	server, queries, _ := dashboardPrometheusWithConns(t)
+	return server, queries
+}
+
+func dashboardPrometheusWithConns(t *testing.T) (*httptest.Server, *atomic.Int64, *atomic.Int64) {
+	t.Helper()
 	queries := &atomic.Int64{}
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	conns := &atomic.Int64{}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		queries.Add(1)
 		if request.URL.Path == "/api/v1/query_range" {
 			io.WriteString(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[1796644770,"1"],[1796644800,"2"]]}]}}`)
@@ -149,8 +159,14 @@ func dashboardPrometheus(t *testing.T) (*httptest.Server, *atomic.Int64) {
 		}
 		io.WriteString(writer, `{"status":"success","data":{"resultType":"vector","result":[{"metric":`+metric+`,"value":[1796644800,"`+value+`"]}]}}`)
 	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	server.Start()
 	t.Cleanup(server.Close)
-	return server, queries
+	return server, queries, conns
 }
 
 func dashboardCores(t *testing.T, prometheusAddress string) (*serverapp.App, *clientapp.App) {

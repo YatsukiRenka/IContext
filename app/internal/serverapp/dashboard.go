@@ -21,7 +21,6 @@ func (app *App) Dashboard(value string) (metrics.Dashboard, error) {
 
 func (app *App) dashboardClient() (*metrics.Client, context.Context, error) {
 	app.mu.Lock()
-	defer app.mu.Unlock()
 	ctx := context.Background()
 	if app.run != nil {
 		ctx = app.run.ctx
@@ -29,16 +28,25 @@ func (app *App) dashboardClient() (*metrics.Client, context.Context, error) {
 	address := app.settings.Targets["prometheus"]
 	host, _, err := net.SplitHostPort(address)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
+		app.mu.Unlock()
 		return nil, ctx, errors.New("serverapp: prometheus target must use a loopback IP address and port")
 	}
+	var retired *metrics.Client
 	if app.metrics == nil || app.metricsAddress != address {
 		client, err := metrics.NewClient("http://"+address, nil)
 		if err != nil {
+			app.mu.Unlock()
 			return nil, ctx, err
 		}
+		retired = app.metrics
 		app.metrics, app.metricsAddress = client, address
 	}
-	return app.metrics, ctx, nil
+	client := app.metrics
+	app.mu.Unlock()
+	if retired != nil {
+		retired.CloseIdleConnections()
+	}
+	return client, ctx, nil
 }
 
 func (app *App) clientsOnline() int {

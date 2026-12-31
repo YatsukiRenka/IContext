@@ -45,6 +45,10 @@ Open Client indexing status, inspect the failed folder and error detail, then ru
 
 Health-checked updates retain failure details and can roll back. If SmartScreen or antivirus blocks a freshly built binary, verify its source and hash, review the local signing policy, and use a trusted release artifact when available.
 
+## Reopening from the system tray takes a moment
+
+To reduce idle memory usage, IContext reclaims its WebView2 window after 15 seconds in the system tray. Reopening creates a fresh window in about 0.5–1.5 seconds. WebView2 launch failures are non-fatal, so background gateway and client services remain active in the tray while the WebView2 runtime is checked or repaired.
+
 ## Headless mode exits immediately
 
 Headless entry points require -headless. Use -timeout with a non-negative duration, -data for a portable data directory, and no positional arguments. Check stderr for validation errors before inspecting service health.

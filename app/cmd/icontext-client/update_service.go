@@ -195,34 +195,42 @@ func (service *ClientService) OpenInstallFolder() ActionResult {
 // The frontend calls this only after React has mounted and read service status.
 // Listener readiness is local; the server can be offline during startup.
 func (service *ClientService) ReadyForUpdate() ActionResult {
+	reclaim, result := service.acknowledgeUpdateHealth()
+	if reclaim != nil {
+		reclaim()
+	}
+	return result
+}
+
+func (service *ClientService) acknowledgeUpdateHealth() (func(), ActionResult) {
 	service.actions.Lock()
 	defer service.actions.Unlock()
 	if service.updateHealthFile == "" || service.updateToken == "" {
-		return ActionResult{OK: true}
+		return nil, ActionResult{OK: true}
 	}
 	if !appinfo.IsValidBuildID(appinfo.BuildID) || service.updatedBuild != appinfo.BuildID {
-		return service.actionResult(errors.New("update: updated build identity is invalid"))
+		return nil, service.actionResult(errors.New("update: updated build identity is invalid"))
 	}
 	status := service.options.core.Status()
 	if !status.Running {
-		return service.actionResult(errors.New("update: client services are not ready"))
+		return nil, service.actionResult(errors.New("update: client services are not ready"))
 	}
 	for name, listener := range service.options.core.Settings().Listeners {
 		if listener.Enabled && !status.Listeners[name].Listening {
-			return service.actionResult(errors.New("update: local listeners are not ready"))
+			return nil, service.actionResult(errors.New("update: local listeners are not ready"))
 		}
 	}
 	if err := service.options.core.RecordUpdateResult("", "", service.updatedBuild); err != nil {
-		return service.actionResult(err)
+		return nil, service.actionResult(err)
 	}
 	if err := update.WriteSignal(service.updateHealthFile, service.updateToken); err != nil {
-		return service.actionResult(err)
+		return nil, service.actionResult(err)
 	}
 	service.mu.Lock()
 	service.updateHealthFile, service.updateToken = "", ""
 	service.mu.Unlock()
 	service.syncUpdateRepairHold()
-	return ActionResult{OK: true}
+	return service.options.reclaimHiddenProbe, ActionResult{OK: true}
 }
 
 func (service *ClientService) DismissUpdatedBuild() ActionResult {

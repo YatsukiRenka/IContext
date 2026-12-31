@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync"
+	"time"
 
 	"icontext/internal/applog"
 	"icontext/internal/config"
@@ -32,19 +34,21 @@ type Options struct {
 }
 
 type App struct {
-	mu             sync.Mutex
-	dataDir        string
-	options        Options
-	settings       config.Server
-	ca             *pki.Identity
-	clients        *registry.Registry
-	run            *runtime
-	parent         context.Context
-	lastError      string
-	events         *applog.Recorder
-	onClient       func(tunnel.ClientSnapshot)
-	metrics        *metrics.Client
-	metricsAddress string
+	mu                    sync.Mutex
+	dataDir               string
+	options               Options
+	settings              config.Server
+	ca                    *pki.Identity
+	clients               *registry.Registry
+	run                   *runtime
+	parent                context.Context
+	lastError             string
+	events                *applog.Recorder
+	onClient              func(tunnel.ClientSnapshot)
+	healthClient          *http.Client
+	lastSeenFlushInterval time.Duration
+	metrics               *metrics.Client
+	metricsAddress        string
 }
 
 type Status struct {
@@ -99,7 +103,10 @@ func Open(dataDir string, options Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	app := &App{dataDir: dataDir, options: options, settings: settings, ca: ca, clients: clients, events: applog.NewRecorder(options.Log)}
+	app := &App{
+		dataDir: dataDir, options: options, settings: settings, ca: ca, clients: clients,
+		events: applog.NewRecorder(options.Log), healthClient: newHealthHTTPClient(),
+	}
 	app.rememberSecrets(settings)
 	app.onClient = clientTransitions(app.events)
 	return app, nil
@@ -166,8 +173,17 @@ func (app *App) stop() {
 		app.run.Close()
 		app.run.mu.Lock()
 		app.lastError = app.run.lastError
+		if app.lastError == "" {
+			app.lastError = app.run.lastSeenError
+		}
 		app.run.mu.Unlock()
 		app.run = nil
+	}
+	if app.healthClient != nil {
+		app.healthClient.CloseIdleConnections()
+	}
+	if app.metrics != nil {
+		app.metrics.CloseIdleConnections()
 	}
 }
 

@@ -4,13 +4,13 @@ import { CodeRegular, DataHistogramRegular, DatabaseRegular, SettingsRegular, Te
 import { actionError, createClientBridge } from "../shared/bridge";
 import { useI18n } from "../shared/i18n";
 import { EmptyState, PageSkeleton } from "../shared/components";
-import { usePolling } from "../shared/hooks";
+import { useDocumentVisible, usePolling, useVisibilityTimeout } from "../shared/hooks";
 import { LogsPage } from "../shared/logs-page";
 import { Notification } from "../shared/notification";
 import type { Notice } from "../shared/notification";
 import { AppShell } from "../shared/shell";
 import { AppThemeProvider, useAppTheme } from "../shared/theme";
-import type { ActionResult, DashboardRange, Notify } from "../shared/types";
+import type { ActionResult, ClientBridge, DashboardRange, Notify } from "../shared/types";
 import { ClaudeCodePage } from "./claude-code";
 import { ClientCodebasesPage } from "./codebases";
 import { connectionLabel } from "./connection-hero";
@@ -21,63 +21,181 @@ import type { ClientPage } from "./types";
 import { WelcomePage } from "./welcome";
 import { UpdatedBuildMessage, UpdateFooterHint } from "./update";
 
-export const bridge = createClientBridge();
+const PROBE_RETRY_INTERVAL_MS = 2000;
+const PROBE_RETRY_WINDOW_MS = 60_000;
+
+let defaultBridge: ClientBridge | null = null;
+export function getDefaultBridge(): ClientBridge {
+  return defaultBridge ??= createClientBridge();
+}
+
 const pages: ClientPage[] = ["overview", "connection", "claude-code", "codebases", "logs", "settings"];
 function initialPage(): ClientPage {
   const page = new URLSearchParams(window.location.search).get("page") as ClientPage;
   return pages.includes(page) ? page : "overview";
 }
 
-export function ClientApp() {
+function useUpdateReadiness(
+  bridge: ClientBridge,
+  hasStatus: boolean,
+  statusError: string,
+  visible: boolean,
+  refreshBootstrap: () => Promise<boolean>,
+) {
+  const doneRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const timerRef = useRef<number | null>(null);
+  const aliveRef = useRef(true);
+  const startedAtRef = useRef(Date.now());
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const hasStatusRef = useRef(hasStatus);
+  hasStatusRef.current = hasStatus;
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
+  const refreshBootstrapRef = useRef(refreshBootstrap);
+  refreshBootstrapRef.current = refreshBootstrap;
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const canRetryHidden = useCallback(() => {
+    return Date.now() - startedAtRef.current + PROBE_RETRY_INTERVAL_MS <= PROBE_RETRY_WINDOW_MS;
+  }, []);
+
+  const attemptReady = useCallback(async () => {
+    if (!aliveRef.current || doneRef.current || inFlightRef.current) return;
+    clearTimer();
+    inFlightRef.current = true;
+    let ok = false;
+    try {
+      const result = await bridgeRef.current.ReadyForUpdate();
+      ok = Boolean(result.ok);
+    } catch {
+      ok = false;
+    } finally {
+      inFlightRef.current = false;
+    }
+    if (!aliveRef.current) return;
+    if (ok) {
+      doneRef.current = true;
+      clearTimer();
+      return;
+    }
+    if (visibleRef.current || canRetryHidden()) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        void attemptReady();
+      }, PROBE_RETRY_INTERVAL_MS);
+    }
+  }, [clearTimer, canRetryHidden]);
+
+  const attemptHiddenStatus = useCallback(async () => {
+    if (!aliveRef.current || doneRef.current || hasStatusRef.current || visibleRef.current || inFlightRef.current) return;
+    clearTimer();
+    inFlightRef.current = true;
+    let ok = false;
+    try {
+      ok = await refreshBootstrapRef.current();
+    } finally {
+      inFlightRef.current = false;
+    }
+    if (!aliveRef.current || doneRef.current) return;
+    if (ok) {
+      hasStatusRef.current = true;
+      void attemptReady();
+      return;
+    }
+    if (!visibleRef.current && canRetryHidden()) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        void attemptHiddenStatus();
+      }, PROBE_RETRY_INTERVAL_MS);
+    }
+  }, [clearTimer, canRetryHidden, attemptReady]);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      clearTimer();
+    };
+  }, [clearTimer]);
+
+  useEffect(() => {
+    if (doneRef.current || inFlightRef.current) return;
+    if (hasStatus) {
+      if (timerRef.current === null) void attemptReady();
+      return;
+    }
+    if (visible) {
+      clearTimer();
+      return;
+    }
+    if (statusError && timerRef.current === null && canRetryHidden()) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        void attemptHiddenStatus();
+      }, PROBE_RETRY_INTERVAL_MS);
+    }
+  }, [hasStatus, statusError, visible, clearTimer, canRetryHidden, attemptReady, attemptHiddenStatus]);
+}
+
+export function ClientApp({ bridge: customBridge }: { bridge?: ClientBridge }) {
+  const bridge = customBridge ?? getDefaultBridge();
   const { t, locale } = useI18n();
   void locale;
   const [page, setPage] = useState<ClientPage>(initialPage);
   const [range, setRange] = useState<DashboardRange>("1h");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState("");
-  const uiReady = useRef(false);
+  const visible = useDocumentVisible();
   const theme = useAppTheme();
-  const loadStatus = useCallback(() => bridge.Status(), []);
-  const status = usePolling(loadStatus, 2000);
-  const connected = Boolean(status.data?.paired && status.data.path !== "offline" && !status.error);
-  const loadDashboard = useCallback(() => bridge.Dashboard(range), [range]);
-  const dashboard = usePolling(loadDashboard, 10000, connected);
-  const loadIndex = useCallback(() => bridge.IndexStatus(), []);
-  const loadLocal = useCallback(() => bridge.LocalCodebases(), []);
-  const index = usePolling(loadIndex, 2000, Boolean(status.data?.paired));
-  const local = usePolling(loadLocal, 10000, Boolean(status.data?.paired));
+  const loadStatus = useCallback(() => bridge.Status(), [bridge]);
+  const status = usePolling(loadStatus, 2000, true, { bootstrapWhenHidden: true });
+  const paired = Boolean(status.data?.paired);
+  const serverID = status.data?.server_id ?? "";
+  const connected = Boolean(paired && status.data?.path !== "offline" && !status.error);
+  const dashboardActive = page === "overview" || page === "codebases";
+  const localActive = page === "codebases";
+  const loadDashboard = useCallback(() => { void serverID; return bridge.Dashboard(range); }, [bridge, range, serverID]);
+  const dashboard = usePolling(loadDashboard, 10000, connected, { active: dashboardActive });
+  const loadIndex = useCallback(() => { void serverID; return bridge.IndexStatus(); }, [bridge, serverID]);
+  const loadLocal = useCallback(() => { void serverID; return bridge.LocalCodebases(); }, [bridge, serverID]);
+  const index = usePolling(loadIndex, 2000, paired);
+  const local = usePolling(loadLocal, 10000, paired, { active: localActive });
   const notify: Notify = useCallback((message, intent = "info") => setNotice({ message, intent, id: Date.now() }), []);
   const refreshIndex = useCallback(async () => { await Promise.all([index.refresh(), local.refresh()]); }, [index.refresh, local.refresh]);
   const refresh = useCallback(async () => { await Promise.all([status.refresh(), dashboard.refresh(), refreshIndex()]); }, [status.refresh, dashboard.refresh, refreshIndex]);
   const seenFinished = useRef<Set<string> | null>(null);
+  const seenPairing = useRef("");
+
+  useUpdateReadiness(bridge, Boolean(status.data), status.error, visible, status.refreshBootstrap);
 
   useEffect(() => {
-    if (!status.data || uiReady.current) return;
-    uiReady.current = true;
-    void bridge.ReadyForUpdate().then(result => {
-      if (!result.ok) uiReady.current = false;
-    }).catch(() => { uiReady.current = false; });
-  }, [status.data]);
-
-  useEffect(() => {
+    const pairingKey = paired ? serverID : "";
+    if (seenPairing.current !== pairingKey) {
+      seenPairing.current = pairingKey;
+      seenFinished.current = null;
+    }
     const recent = index.data?.recent;
-    if (!recent) return;
+    if (!paired || !serverID || !recent) return;
     const identity = (item: typeof recent[number]) => item.path + item.finished_at;
     const fresh = seenFinished.current ? recent.filter(item => !seenFinished.current!.has(identity(item))) : [];
     seenFinished.current = new Set(recent.map(identity));
     if (!fresh.length) return;
-    void local.refresh();
+    void local.refreshOnce();
     if (fresh.some(item => item.state === "done" || item.state === "already_indexed")) {
       notify(t("代码库索引已更新，可用于语义搜索。"), "success");
       void dashboard.refresh();
     }
-  }, [index.data, local.refresh, dashboard.refresh, notify]);
+  }, [paired, serverID, index.data, local.refreshOnce, dashboard.refresh, notify, t]);
 
-  useEffect(() => {
-    if (!notice || notice.intent === "error") return;
-    const timer = window.setTimeout(() => setNotice(null), 7000);
-    return () => clearTimeout(timer);
-  }, [notice]);
+  useVisibilityTimeout(Boolean(notice && notice.intent !== "error"), notice?.id, 7000, () => setNotice(null));
 
   async function run(name: string, action: () => Promise<ActionResult>, message: string): Promise<boolean> {
     if (busy) return false;
@@ -147,6 +265,7 @@ export function ClientApp() {
   </AppShell>;
 }
 
-export default function App() {
-  return <AppThemeProvider bridge={bridge}><ClientApp /></AppThemeProvider>;
+export default function App({ bridge: customBridge }: { bridge?: ClientBridge }) {
+  const activeBridge = customBridge ?? getDefaultBridge();
+  return <AppThemeProvider bridge={activeBridge}><ClientApp bridge={activeBridge} /></AppThemeProvider>;
 }

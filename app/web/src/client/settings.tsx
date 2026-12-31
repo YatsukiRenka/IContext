@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Field, Input, MessageBar, MessageBarBody, Switch, Textarea } from "@fluentui/react-components";
 import { ArrowUploadRegular, CheckmarkRegular, DocumentKeyRegular, FolderOpenRegular, InfoRegular, LayerRegular, PaintBrushRegular, PlugConnectedRegular, PowerRegular, SaveRegular, ShieldCheckmarkRegular, Wifi1Regular } from "@fluentui/react-icons";
 import { EmptyState, PageHeader, PageSkeleton } from "../shared/components";
+import { formatVersionLabel } from "../shared/format";
 import { AppearanceSettings, EmbeddingSettings, SettingsCard } from "../shared/settings-pieces";
 import { useI18n } from "../shared/i18n";
 import type { ClientBridge, ClientSettings, ClientStatus, Notify } from "../shared/types";
@@ -71,7 +72,7 @@ export function SettingsPage({ bridge, status, actions, notify, refresh }: {
     {validation && <MessageBar intent="error"><MessageBarBody>{t(validation)}</MessageBarBody></MessageBar>}
     {loadError ? <EmptyState text={loadError} /> : !draft ? <PageSkeleton /> : <form id="client-settings" className="settings-grid client-settings-grid" onSubmit={event => void save(event)}>
       <SettingsCard title={t("关于")} icon={<InfoRegular />} className="client-about">
-        <div className="about-product"><span className="about-symbol"><LayerRegular /></span><div><strong>{t("IContext Client")}</strong></div><Badge appearance="tint" color="subtle" size="small">{status.version}</Badge></div>
+        <div className="about-product"><span className="about-symbol"><LayerRegular /></span><div><strong>{t("IContext Client")}</strong></div><Badge appearance="tint" color="subtle" size="small">{formatVersionLabel(status.version, t)}</Badge></div>
         <UpdateControls bridge={bridge} status={status} actions={actions} autoUpdate={draft.auto_update} setAutoUpdate={value => update("auto_update", value)} />
         <div className="about-bottom"><div><span>{t("服务器 ID")}</span><code>{status.server_id}</code></div><Button size="small" icon={<FolderOpenRegular />} disabled={busy} onClick={() => void actions.run("folder", () => bridge.OpenDataFolder(), t("已打开应用数据目录。"))}>{t("打开数据目录")}</Button></div>
       </SettingsCard>

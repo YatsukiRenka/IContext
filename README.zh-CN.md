@@ -100,6 +100,7 @@ Linux 或 macOS 运行 `./setup.sh`。对应选项为 `--cpu`、`--external-embe
 - MCP 注册和带健康检查、支持回滚的 Client 更新。
 - English 与简体中文桌面界面，语言选择包括 Follow system、English 和简体中文，主题支持 Light、Dark、System。
 - Windows DPAPI 保护凭据，支持自动化使用的 headless 模式。
+- 低内存系统托盘常驻：WebView2 窗口按需创建，在托盘空闲 15 秒后回收，并配合可见性与页面感知轮询。
 - 除隧道中的本地 TEI 外，也可直接连接 OpenAI 兼容或 Ollama 嵌入端点。
 
 ## 界面截图

@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Button, MessageBar, MessageBarBody } from "@fluentui/react-components";
 import { DataHistogramRegular, DatabaseRegular, PeopleRegular, SettingsRegular, TextBulletListRegular } from "@fluentui/react-icons";
 import { createServerBridge } from "../shared/bridge";
-import { usePolling } from "../shared/hooks";
+import { usePolling, useVisibilityTimeout } from "../shared/hooks";
 import { AppShell } from "../shared/shell";
-import { useAppTheme } from "../shared/theme";
+import { AppThemeProvider, useAppTheme } from "../shared/theme";
 import { Notification } from "../shared/notification";
 import { useI18n } from "../shared/i18n";
-import type { DashboardRange } from "../shared/types";
+import type { DashboardRange, ServerBridge } from "../shared/types";
 import { ClientsPage } from "./clients";
 import { CodebasesPage } from "../shared/codebases-page";
 import { LogsPage } from "../shared/logs-page";
@@ -15,29 +15,31 @@ import { OverviewPage } from "./overview";
 import { SettingsPage } from "./settings";
 import type { Notify, ServerPage } from "./types";
 
-export const bridge = createServerBridge();
+let defaultBridge: ServerBridge | null = null;
+export function getDefaultBridge(): ServerBridge {
+  return defaultBridge ??= createServerBridge();
+}
+
 const pageIDs: ServerPage[] = ["overview", "clients", "codebases", "logs", "settings"];
 const initialPage = () => {
   const page = new URLSearchParams(window.location.search).get("page") as ServerPage;
   return pageIDs.includes(page) ? page : "overview";
 };
 
-export function ServerApp() {
+export function ServerApp({ bridge: customBridge }: { bridge?: ServerBridge }) {
+  const bridge = customBridge ?? getDefaultBridge();
   const { t } = useI18n();
   const [page, setPage] = useState<ServerPage>(initialPage);
   const [range, setRange] = useState<DashboardRange>("1h");
   const [notice, setNotice] = useState<{ message: string; intent: "success" | "error" | "info"; id: number } | null>(null);
   const theme = useAppTheme();
-  const loadStatus = useCallback(() => bridge.Status(), []);
-  const loadDashboard = useCallback(() => bridge.Dashboard(range), [range]);
+  const loadStatus = useCallback(() => bridge.Status(), [bridge]);
+  const loadDashboard = useCallback(() => bridge.Dashboard(range), [bridge, range]);
+  const dashboardActive = page === "overview" || page === "codebases";
   const status = usePolling(loadStatus, 2000);
-  const dashboard = usePolling(loadDashboard, 10000);
+  const dashboard = usePolling(loadDashboard, 10000, true, { active: dashboardActive });
   const notify: Notify = useCallback((message, intent = "info") => setNotice({ message, intent, id: Date.now() }), []);
-  useEffect(() => {
-    if (!notice || notice.intent === "error") return;
-    const timer = window.setTimeout(() => setNotice(null), 7000);
-    return () => clearTimeout(timer);
-  }, [notice]);
+  useVisibilityTimeout(Boolean(notice && notice.intent !== "error"), notice?.id, 7000, () => setNotice(null));
 
   function navigate(next: string) {
     if (!pageIDs.includes(next as ServerPage)) return;
@@ -51,7 +53,7 @@ export function ServerApp() {
   const error = t(status.error || status.data?.error || theme.error);
 
   return <AppShell page={page} onNavigate={navigate} state={status.error ? "offline" : status.data?.state ?? "offline"}
-    product={t("服务端")} version={status.data?.version ?? "0.1.0-dev"} serverID={status.data?.server_id} mock={bridge.mock}
+    product={t("服务端")} version={status.data?.version ?? "0.2.0-dev"} serverID={status.data?.server_id} mock={bridge.mock}
     items={[
       { id: "overview", label: t("概览"), icon: <DataHistogramRegular /> },
       { id: "clients", label: t("Clients"), icon: <PeopleRegular />, count: status.data?.clients.filter(row => row.connected).length },
@@ -69,5 +71,10 @@ export function ServerApp() {
     </div>
     <Notification notice={notice} dismiss={() => setNotice(null)} />
   </AppShell>;
+}
+
+export default function App({ bridge: customBridge }: { bridge?: ServerBridge }) {
+  const activeBridge = customBridge ?? getDefaultBridge();
+  return <AppThemeProvider bridge={activeBridge}><ServerApp bridge={activeBridge} /></AppThemeProvider>;
 }
 

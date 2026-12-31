@@ -16,3 +16,5 @@ IContext uses the following third-party projects. Each project remains subject t
 | [Prometheus](https://github.com/prometheus/prometheus) | Apache-2.0 |
 | [Grafana](https://github.com/grafana/grafana) | AGPL-3.0 |
 | [@zilliz/claude-context-mcp](https://github.com/zilliztech/claude-context) | MIT |
+
+Wails v3 (MIT) is bundled with local lifecycle patches under `app/third_party/patches/`, and its license text is preserved at `app/third_party/wails-v3/LICENSE`.

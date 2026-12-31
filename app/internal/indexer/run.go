@@ -64,9 +64,12 @@ func (indexer *Indexer) execute(run *job, environment []string) (string, string)
 		return Failed, err.Error()
 	}
 	if !run.force {
-		if entry, found := indexer.alreadyIndexed(run.path); found {
+		if entry, found := indexer.alreadyIndexed(run.ctx, run.path); found {
 			indexer.progress(entry)
 			return AlreadyIndexed, "\u6b64\u4ee3\u7801\u5e93\u5df2\u5efa\u7acb\u7d22\u5f15\uff0c\u5df2\u8df3\u8fc7\u5e76\u7ee7\u7eed\u961f\u5217\u3002"
+		}
+		if run.ctx.Err() != nil {
+			return canceledResult()
 		}
 	}
 	child, err := indexer.startChild(environment, run.diagnostics)

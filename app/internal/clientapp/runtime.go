@@ -40,29 +40,98 @@ type clientRelay interface {
 	UpdateConfig(config.Relay, int) error
 }
 
+const relayReadyDelay = 250 * time.Millisecond
+
+type ListenerBindError struct {
+	Target string
+	Port   int
+	Err    error
+}
+
+func (err *ListenerBindError) Error() string {
+	return fmt.Sprintf("clientapp: listen %s on port %d: %v", err.Target, err.Port, err.Err)
+}
+
+func (err *ListenerBindError) Unwrap() error {
+	return err.Err
+}
+
+type relayReadiness struct {
+	mu      sync.Mutex
+	ready   bool
+	pending bool
+	gen     uint64
+	wake    chan struct{}
+}
+
+func newRelayReadiness() *relayReadiness {
+	return &relayReadiness{wake: make(chan struct{}, 1)}
+}
+
+// Observe touches only relayReadiness state so relay callbacks cannot invert run.mu.
+func (state *relayReadiness) observe(status relay.Status) {
+	ready := status.Running && status.LoginKnown && status.LoggedIn
+	signal := false
+	state.mu.Lock()
+	wasReady := state.ready
+	state.ready = ready
+	if ready != wasReady {
+		state.gen++
+		state.pending = ready
+		signal = true
+	}
+	state.mu.Unlock()
+	if signal {
+		select {
+		case state.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (state *relayReadiness) consume() (ready, triggered bool, gen uint64) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	ready, triggered, gen = state.ready, state.pending, state.gen
+	state.pending = false
+	return ready, triggered, gen
+}
+
+func (state *relayReadiness) isReadyFor(gen uint64) bool {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.ready && state.gen == gen
+}
+
 type runtime struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	relay      clientRelay
-	manager    pathManager
-	network    pathsel.NetworkChangeSource
-	changes    chan struct{}
-	forwarders map[string]*localForwarder
-	lifecycle  sync.Mutex
-	workers    sync.WaitGroup
-	closeOnce  sync.Once
-	mu         sync.Mutex
-	listeners  map[string]ListenerStatus
-	lastError  string
-	dialing    int
-	lanPath    PathStatus
-	relayPath  PathStatus
-	events     *applog.Recorder
+	ctx             context.Context
+	cancel          context.CancelFunc
+	relay           clientRelay
+	relayReady      *relayReadiness
+	relayReadyDelay time.Duration
+	manager         pathManager
+	network         pathsel.NetworkChangeSource
+	changes         chan struct{}
+	forwarders      map[string]*localForwarder
+	lifecycle       sync.Mutex
+	workers         sync.WaitGroup
+	closeOnce       sync.Once
+	mu              sync.Mutex
+	listeners       map[string]ListenerStatus
+	lastError       string
+	dialing         int
+	lanPath         PathStatus
+	relayPath       PathStatus
+	events          *applog.Recorder
 }
 
 func (app *App) start(ctx context.Context, settings config.Client) (*runtime, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	run := &runtime{ctx: ctx, cancel: cancel, changes: make(chan struct{}, 1), listeners: make(map[string]ListenerStatus), forwarders: make(map[string]*localForwarder), events: app.events}
+	run := &runtime{
+		ctx: ctx, cancel: cancel, relayReady: newRelayReadiness(), relayReadyDelay: relayReadyDelay,
+		changes: make(chan struct{}, 1), listeners: make(map[string]ListenerStatus),
+		forwarders: make(map[string]*localForwarder), events: app.events,
+	}
 	if settings.ServerID != "" {
 		if err := app.startServices(run, settings); err != nil {
 			run.Close()
@@ -80,7 +149,7 @@ func (app *App) startServices(run *runtime, settings config.Client) error {
 		return err
 	}
 	run.relay = relayClient
-	relayClient.SetStatusListener(relay.LogTransitions(run.events))
+	relayClient.SetStatusListener(run.relayStatusListener())
 	if err := run.relay.Start(run.ctx); err != nil {
 		return err
 	}
@@ -160,7 +229,7 @@ func (app *App) startForwarder(run *runtime, name string, settings config.Listen
 	if err != nil {
 		forwarder.Close()
 		run.logListener(name, ListenerStatus{Port: settings.Port, Enabled: true, LastError: err.Error()})
-		return fmt.Errorf("clientapp: listen %s on port %d: %w", name, settings.Port, err)
+		return &ListenerBindError{Target: name, Port: settings.Port, Err: err}
 	}
 	local := &localForwarder{listener: listener, forwarder: forwarder, done: make(chan struct{})}
 	run.forwarders[name] = local
@@ -189,12 +258,36 @@ func (run *runtime) serve(name string, local *localForwarder) {
 	run.logListener(name, state)
 }
 
+func (run *runtime) relayStatusListener() func(relay.Status) {
+	logTransition := relay.LogTransitions(run.events)
+	return func(status relay.Status) {
+		logTransition(status)
+		run.relayReady.observe(status)
+	}
+}
+
+func (run *runtime) readyDelay() time.Duration {
+	if run.relayReadyDelay > 0 {
+		return run.relayReadyDelay
+	}
+	return relayReadyDelay
+}
+
 func (run *runtime) monitor() {
 	defer run.workers.Done()
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
 	changes := run.network.Changes()
-	loggedIn := false
+	var readyTimer *time.Timer
+	var readyC <-chan time.Time
+	var armedGen uint64
+	stopTimer := func() {
+		if readyTimer != nil {
+			readyTimer.Stop()
+			readyTimer = nil
+			readyC = nil
+		}
+		armedGen = 0
+	}
+	defer stopTimer()
 	for {
 		select {
 		case <-run.ctx.Done():
@@ -202,15 +295,29 @@ func (run *runtime) monitor() {
 		case _, open := <-changes:
 			if !open {
 				changes = nil
+				continue
 			}
 			run.notify()
-		case <-ticker.C:
-			status := run.relay.Status()
-			ready := status.Running && status.LoginKnown && status.LoggedIn
-			if ready && !loggedIn {
+		case <-run.relayReady.wake:
+			ready, triggered, gen := run.relayReady.consume()
+			if !ready {
+				stopTimer()
+				continue
+			}
+			if triggered {
+				stopTimer()
+				armedGen = gen
+				readyTimer = time.NewTimer(run.readyDelay())
+				readyC = readyTimer.C
+			}
+		case <-readyC:
+			firedGen := armedGen
+			readyTimer = nil
+			readyC = nil
+			armedGen = 0
+			if run.relayReady.isReadyFor(firedGen) {
 				run.notify()
 			}
-			loggedIn = ready
 		}
 	}
 }

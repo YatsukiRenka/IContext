@@ -41,7 +41,7 @@ export function createMockClientBridge(parameters: URLSearchParams): ClientBridg
     const rtt = current === "offline" ? 0 : current === "relay" ? 38.6 : 2.4;
     if (rtt) { samples = [...samples.slice(-59), rtt + Math.sin(polls++ / 5) * 0.3]; }
     return {
-      paired, running: true, connecting: false, server_id: paired ? "a3f87c21e6b04d92" : "", version: "0.1.0 · Build " + formatBuild(currentBuild), build_id: currentBuild,
+      paired, running: true, connecting: false, server_id: paired ? "a3f87c21e6b04d92" : "", version: "0.2.0 · Build " + formatBuild(currentBuild), build_id: currentBuild,
       update: { state: updateState, build_id: updateState === "latest" ? currentBuild : "20261208.044000", current_build: currentBuild,
         percent: updateState === "downloading" ? 52 : 100, auto_enabled: settings.auto_update, install_requested: installRequested,
         error: updateState === "failed" ? "新版本启动失败，等待更新版本" : "", failed_build: updateState === "failed" ? "20261208.044000" : "", updated_build: updatedBuild },

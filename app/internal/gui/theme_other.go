@@ -2,15 +2,14 @@
 
 package gui
 
-import (
-	"icontext/internal/config"
-
-	"github.com/wailsapp/wails/v3/pkg/application"
-)
+import "icontext/internal/config"
 
 func supportsMica() bool { return false }
 func systemDark() bool   { return false }
 
-func applyWindowTheme(window *application.WebviewWindow, theme config.Theme, _ bool) {
+func applyWindowTheme(window shellWindow, theme config.Theme, _ bool) {
+	if window == nil {
+		return
+	}
 	window.SetBackgroundColour(themeBackground(theme))
 }

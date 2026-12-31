@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"time"
 
 	"icontext/internal/folders"
 	"icontext/internal/indexer"
 	"icontext/internal/metrics"
 )
+
+const folderInventoryTimeout = time.Second
 
 func (service *ClientService) Locations() (folders.Places, error) {
 	if service.options.folders == nil {
@@ -31,18 +35,28 @@ func (service *ClientService) ListFolder(path string, showHidden bool) (folders.
 	return listing, nil
 }
 
-func (service *ClientService) knownServerCodebases() []metrics.Codebase {
-	serverID := service.options.core.Settings().ServerID
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	if service.codebasesServerID != serverID {
+func (service *ClientService) knownServerCodebases(ctx context.Context) []metrics.Codebase {
+	if service.options.core == nil {
 		return nil
 	}
-	return append([]metrics.Codebase{}, service.serverCodebases...)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := service.options.core.CodebaseInventory(ctx)
+	if err != nil {
+		return nil
+	}
+	return rows
 }
 
-func (service *ClientService) serverIndexed(path string) (int64, bool) {
-	for _, row := range service.knownServerCodebases() {
+func (service *ClientService) serverIndexed(ctx context.Context, path string) (int64, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0, false
+	}
+	for _, row := range service.knownServerCodebases(ctx) {
 		if folders.Key(row.Path) == folders.Key(path) {
 			return int64(max(row.Chunks, 0)), true
 		}
@@ -51,8 +65,15 @@ func (service *ClientService) serverIndexed(path string) (int64, bool) {
 }
 
 func (service *ClientService) folderSources() []folders.Record {
+	parent := service.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, folderInventoryTimeout)
+	defer cancel()
+
 	records := make(map[string]folders.Record)
-	for _, row := range service.knownServerCodebases() {
+	for _, row := range service.knownServerCodebases(ctx) {
 		records[folders.Key(row.Path)] = folders.Record{Path: row.Path, State: folders.Indexed, Chunks: int64(max(row.Chunks, 0)), ServerOnly: true}
 	}
 	if service.options.indexer == nil {
@@ -87,8 +108,11 @@ func (service *ClientService) folderSources() []folders.Record {
 		case indexer.Failed:
 			record.State = folders.Failed
 		}
-		previous := records[folders.Key(result.Path)]
+		previous, hasPrevious := records[folders.Key(result.Path)]
 		if previous.State == folders.Incomplete {
+			continue
+		}
+		if result.State == indexer.AlreadyIndexed && (!hasPrevious || previous.State != folders.Indexed) {
 			continue
 		}
 		record.Recovered, record.CompletedHere = previous.Recovered, previous.CompletedHere
@@ -97,6 +121,9 @@ func (service *ClientService) folderSources() []folders.Record {
 		}
 		if result.State == indexer.AlreadyIndexed {
 			record.ServerOnly = previous.ServerOnly
+			if record.Chunks == 0 {
+				record.Chunks = previous.Chunks
+			}
 		}
 		if result.State != indexer.Canceled || previous.State == folders.Indexing {
 			records[folders.Key(result.Path)] = record

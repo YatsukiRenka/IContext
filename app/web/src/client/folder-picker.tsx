@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Breadcrumb, BreadcrumbButton, BreadcrumbDivider, BreadcrumbItem, Button, Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle, Input, Switch, Tag, TagGroup, Tooltip } from "@fluentui/react-components";
 import { ArrowLeftRegular, ArrowUpRegular, DismissRegular, FolderAddRegular, FolderRegular, InfoRegular, SearchRegular } from "@fluentui/react-icons";
 import { folderPathKey, parentFolder, selectionSummary, splitWindowsBreadcrumbs, toggleFolderSelection } from "../shared/folders";
+import { useDocumentVisible, useVisibilityTimeout } from "../shared/hooks";
 import { useI18n } from "../shared/i18n";
 import { MiddlePath } from "../shared/middle-path";
 import type { ClientBridge, FolderEntry, FolderListing, FolderLocations } from "../shared/types";
@@ -31,7 +32,12 @@ export function FolderPicker({ bridge, close, start, busy, error, disabledReason
   const [force, setForce] = useState(false);
   const [loading, setLoading] = useState(true);
   const [navigationError, setNavigationError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ text: string; id: number } | null>(null);
+  const visible = useDocumentVisible();
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const wasHidden = useRef(false);
+  const resumePending = useRef(false);
   const current = useRef("");
   const hidden = useRef(false);
   const generation = useRef(0);
@@ -68,9 +74,18 @@ export function FolderPicker({ bridge, close, start, busy, error, disabledReason
       }
       return false;
     } finally {
-      if (alive.current && request === generation.current) { setLoading(false); pending.current = false; }
+      if (alive.current && request === generation.current) {
+        setLoading(false);
+        pending.current = false;
+        if (resumePending.current) {
+          resumePending.current = false;
+          if (visibleRef.current && current.current) {
+            void navigate(current.current, false, true);
+          }
+        }
+      }
     }
-  }, [bridge]);
+  }, [bridge, t]);
 
   useEffect(() => {
     alive.current = true;
@@ -79,21 +94,33 @@ export function FolderPicker({ bridge, close, start, busy, error, disabledReason
       setLocations(places);
       await navigate(places.last_path || "", false);
     }).catch(error => { if (alive.current) { setNavigationError(t(folderError(error))); setLoading(false); } });
-    const timer = window.setInterval(() => { if (!pending.current && current.current) void navigate(current.current, false, true); }, 2000);
-    return () => { alive.current = false; generation.current++; clearInterval(timer); };
-  }, [bridge, navigate]);
+    return () => { alive.current = false; generation.current++; };
+  }, [bridge, navigate, t]);
 
   useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(""), 6000);
-    return () => clearTimeout(timer);
-  }, [notice]);
+    if (!visible) {
+      wasHidden.current = true;
+      resumePending.current = false;
+      return;
+    }
+    if (wasHidden.current) {
+      wasHidden.current = false;
+      if (current.current) {
+        if (pending.current) resumePending.current = true;
+        else void navigate(current.current, false, true);
+      }
+    }
+    const timer = window.setInterval(() => { if (!pending.current && current.current) void navigate(current.current, false, true); }, 2000);
+    return () => clearInterval(timer);
+  }, [visible, navigate]);
+
+  useVisibilityTimeout(Boolean(notice), notice?.id, 6000, () => setNotice(null));
 
   function toggle(folder: FolderEntry) {
     if (!folder.selectable || busy) return;
     const result = toggleFolderSelection(selected, folder);
     setSelected(result.selected);
-    setNotice(result.replaced.length ? t("已替换 {count} 个父级或子级文件夹，避免重复索引。", { count: result.replaced.length }) : "");
+    setNotice(result.replaced.length ? { text: t("已替换 {count} 个父级或子级文件夹，避免重复索引。", { count: result.replaced.length }), id: Date.now() } : null);
   }
   async function back() {
     const previous = history.at(-1);
@@ -124,7 +151,7 @@ export function FolderPicker({ bridge, close, start, busy, error, disabledReason
               {navigationError && <p id="picker-navigation-error" className="picker-inline-error" role="alert">{navigationError}</p>}
             </div>
             {!path && !loading ? <ComputerDrives drives={locations?.drives ?? []} open={target => void navigate(target)} /> : <FolderList entries={listing?.entries ?? []} selected={selected} loading={loading} error={navigationError} filter={filter} busy={busy} toggle={toggle} open={target => void navigate(target)} />}
-            <div className="picker-list-footer">{notice ? <span role="status">{notice}</span> : listing?.truncated ? <span className="picker-truncated"><InfoRegular />{t("仅显示前 2000 个文件夹，请输入完整路径打开其他文件夹。")}</span> : <><span>{path ? t((listing?.entries.length ?? 0) + t(" 个文件夹")) : t("选择驱动器或常用位置")}</span><span>{t("打开 · Space 选择")}</span></>}</div>
+            <div className="picker-list-footer">{notice ? <span role="status">{notice.text}</span> : listing?.truncated ? <span className="picker-truncated"><InfoRegular />{t("仅显示前 2000 个文件夹，请输入完整路径打开其他文件夹。")}</span> : <><span>{path ? t((listing?.entries.length ?? 0) + t(" 个文件夹")) : t("选择驱动器或常用位置")}</span><span>{t("打开 · Space 选择")}</span></>}</div>
           </section>
         </div>
         <div className="picker-tray">

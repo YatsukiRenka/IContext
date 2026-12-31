@@ -8,16 +8,16 @@ import { formatBuild } from "./format";
 const success = (): ActionResult => ({ ok: true, cancelled: false });
 const now = () => new Date().toISOString();
 const projects = [
-  ["IContext", "E:\\Code\\IContext", 6854, 12.4],
+  ["IContext", "D:\\Projects\\IContext", 6854, 12.4],
   ["platform-api", "D:\\Work\\platform-api", 4920, 8.2],
   ["design-system", "D:\\Work\\design-system", 3842, 0],
-  ["agent-toolkit", "E:\\Code\\agent-toolkit", 3216, 0],
+  ["agent-toolkit", "D:\\Projects\\agent-toolkit", 3216, 0],
   ["knowledge-base", "D:\\Work\\knowledge-base", 2847, 0],
   ["cloud-console", "D:\\Work\\cloud-console", 2608, 0],
-  ["desktop-client", "E:\\Code\\desktop-client", 2194, 0],
+  ["desktop-client", "D:\\Projects\\desktop-client", 2194, 0],
   ["data-pipeline", "D:\\Work\\data-pipeline", 1746, 0],
   ["search-service", "D:\\Work\\search-service", 1328, 0],
-  ["docs-site", "E:\\Code\\docs-site", 1042, 0],
+  ["docs-site", "D:\\Projects\\docs-site", 1042, 0],
   ["infra-tools", "D:\\Work\\infra-tools", 984, 0],
 ] as const;
 
@@ -93,7 +93,7 @@ export function createMockBridge(): ServerBridge {
     milvus_user: "root", has_password: true, autostart: true, autostart_error: "",
   };
   const status = (): ServerStatus => ({
-    state: "ok", server_id: "a3f87c21e6b04d92", short_id: "a3f87c21", version: "0.1.0 · Build " + formatBuild("20261208.034000"), build_id: "20261208.034000",
+    state: "ok", server_id: "a3f87c21e6b04d92", short_id: "a3f87c21", version: "0.2.0 · Build " + formatBuild("20261208.034000"), build_id: "20261208.034000",
     error: "", clients: structuredClone(clients),
     services: [
       { id: "milvus", state: "ok", address: "127.0.0.1:19530", detail: "health_ready", last_error: "" },

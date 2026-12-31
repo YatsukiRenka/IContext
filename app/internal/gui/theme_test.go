@@ -43,6 +43,35 @@ func TestThemeOnlyAppliesAfterPersistence(t *testing.T) {
 	}
 }
 
+func TestThemeServiceReleasesLockBeforeApply(t *testing.T) {
+	service := newThemeService(&memoryThemeStore{theme: config.ThemeLight})
+	reentered := false
+	service.apply = func(config.Theme) {
+		if !reentered {
+			reentered = true
+			if _, err := service.currentTheme(); err != nil {
+				t.Errorf("re-entrant currentTheme failed: %v", err)
+			}
+		}
+	}
+	if err := service.SetTheme(config.ThemeDark); err != nil || !reentered {
+		t.Fatalf("SetTheme re-entry = %v, %t", err, reentered)
+	}
+}
+
+func TestWindowThemeResolvesSystemExplicitly(t *testing.T) {
+	resolved := windowTheme(config.ThemeSystem)
+	if resolved != application.Light && resolved != application.Dark {
+		t.Fatalf("system theme returned %v, want Light or Dark", resolved)
+	}
+	if windowTheme(config.ThemeLight) != application.Light {
+		t.Fatal("light theme did not map to Light")
+	}
+	if windowTheme(config.ThemeDark) != application.Dark {
+		t.Fatal("dark theme did not map to Dark")
+	}
+}
+
 func TestFluentWindowOptions(t *testing.T) {
 	options := Options{Name: "test", Title: "test", StartHidden: true}
 	for _, mica := range []bool{false, true} {
@@ -53,11 +82,22 @@ func TestFluentWindowOptions(t *testing.T) {
 		if window.DisableResize || !window.Hidden || window.Windows.Theme != application.Dark {
 			t.Fatal("window behavior or initial theme changed")
 		}
+		if window.URL != "/" {
+			t.Fatalf("ordinary window URL = %q, want /", window.URL)
+		}
 		if mica && (window.BackgroundType != application.BackgroundTypeTranslucent || window.Windows.BackdropType != application.Mica) {
 			t.Fatal("Mica window must use a transparent webview")
 		}
 		if !mica && (window.BackgroundType != application.BackgroundTypeSolid || window.BackgroundColour.Alpha != 255) {
 			t.Fatal("older Windows must use an opaque fallback")
 		}
+	}
+	probe := windowOptionsFor(options, config.ThemeLight, false, true, true)
+	if probe.URL != "/?probe=1" || !probe.Hidden {
+		t.Fatalf("probe options = %+v", probe)
+	}
+	reopened := windowOptionsFor(Options{Name: "test", StartHidden: true, WarmStartHidden: true}, config.ThemeLight, false, false, false)
+	if reopened.URL != "/" || reopened.Hidden {
+		t.Fatalf("reopened non-probe options = %+v", reopened)
 	}
 }

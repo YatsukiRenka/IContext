@@ -104,6 +104,7 @@ Start IContext Server, create a Client entry, and export its pairing file. Trans
 - MCP registration and health-checked Client updates with rollback support.
 - English and Simplified Chinese desktop UI, with Follow system, English, and 简体中文 language choices and Light, Dark, or System themes.
 - DPAPI-protected Windows credentials and a headless mode for automation.
+- Low-memory system tray residency: the WebView2 window is created on demand and reclaimed after 15 seconds idle in the tray, with visibility- and page-aware polling.
 - Direct OpenAI-compatible or Ollama embedding endpoints, alongside tunneled local TEI.
 
 ## Screenshots

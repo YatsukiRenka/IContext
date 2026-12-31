@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func queueFixture(t *testing.T, firstScenario string) (*fixture, []string, chan string) {
@@ -36,7 +38,7 @@ func queueFixture(t *testing.T, firstScenario string) (*fixture, []string, chan 
 
 func TestQueueOrderAndAlreadyIndexedMovesOn(t *testing.T) {
 	fixture, paths, order := queueFixture(t, "happy")
-	fixture.indexer.options.KnownIndexed = func(path string) (int64, bool) { return 71, path == paths[1] }
+	fixture.indexer.options.KnownIndexed = func(_ context.Context, path string) (int64, bool) { return 71, path == paths[1] }
 	if err := fixture.indexer.Start(t.Context(), paths, false); err != nil {
 		t.Fatal(err)
 	}
@@ -154,5 +156,55 @@ func TestInvalidBatchReportsEveryInvalidPath(t *testing.T) {
 	}
 	if status := fixture.indexer.Status(); status.State != Idle || len(status.Queue) != 0 || len(order) != 0 {
 		t.Fatalf("invalid batch spawned: %+v", status)
+	}
+}
+
+func TestCancelDuringKnownIndexedSkipsMCPLaunch(t *testing.T) {
+	fixture, paths, order := queueFixture(t, "happy")
+	entered := make(chan struct{}, 1)
+	fixture.indexer.options.KnownIndexed = func(ctx context.Context, _ string) (int64, bool) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return 0, false
+	}
+	if err := fixture.indexer.Start(t.Context(), paths[:1], false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("KnownIndexed was not called")
+	}
+	fixture.indexer.Cancel()
+	status := waitStatus(t, fixture.indexer, func(status Status) bool { return len(status.Recent) == 1 && terminal(status) })
+	if status.Recent[0].State != Canceled || len(order) != 0 {
+		t.Fatalf("expected cancel without MCP launch, got status=%+v spawned=%d", status.Recent[0], len(order))
+	}
+}
+
+func TestForcedRebuildAndLocalSnapshotSkipKnownIndexed(t *testing.T) {
+	fixture, paths, _ := queueFixture(t, "happy")
+	calls := 0
+	fixture.indexer.options.KnownIndexed = func(context.Context, string) (int64, bool) {
+		calls++
+		return 0, false
+	}
+	if err := fixture.indexer.Start(t.Context(), paths[:1], true); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, fixture.indexer, func(status Status) bool { return len(status.Recent) == 1 && terminal(status) })
+	if calls != 0 {
+		t.Fatalf("forced rebuild called KnownIndexed %d times", calls)
+	}
+	writeFakeSnapshot(fixture.snapshot, paths[0], snapshotEntry{Status: "indexed", Files: 3, Chunks: 9})
+	if err := fixture.indexer.Start(t.Context(), paths[:1], false); err != nil {
+		t.Fatal(err)
+	}
+	status := waitStatus(t, fixture.indexer, func(status Status) bool { return len(status.Recent) == 2 && terminal(status) })
+	if calls != 0 || status.Recent[1].State != AlreadyIndexed || status.Recent[1].Chunks != 9 {
+		t.Fatalf("local snapshot hit called KnownIndexed=%d result=%+v", calls, status.Recent[1])
 	}
 }

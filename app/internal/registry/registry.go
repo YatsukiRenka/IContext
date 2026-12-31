@@ -27,10 +27,13 @@ type Client struct {
 }
 
 type Registry struct {
-	mu       sync.RWMutex
-	path     string
-	clients  map[string]Client
-	onChange func(string)
+	mu        sync.RWMutex
+	writeMu   sync.Mutex
+	path      string
+	clients   map[string]Client
+	seenDirty bool
+	onChange  func(string)
+	write     func(string, map[string]Client) error
 }
 
 func Open(dataDir string) (*Registry, error) {
@@ -39,7 +42,20 @@ func Open(dataDir string) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Registry{path: path, clients: clients}, nil
+	return &Registry{path: path, clients: clients, write: writeClients}, nil
+}
+
+// SetWriteHook wraps persistence writes so tests can synchronize on disk I/O.
+func (registry *Registry) SetWriteHook(hook func(next func() error) error) {
+	registry.writeMu.Lock()
+	defer registry.writeMu.Unlock()
+	if hook == nil {
+		registry.write = writeClients
+		return
+	}
+	registry.write = func(path string, clients map[string]Client) error {
+		return hook(func() error { return writeClients(path, clients) })
+	}
 }
 
 // The listener runs after durable authorization changes and outside the lock.
@@ -112,17 +128,39 @@ func (registry *Registry) TouchLastSeen(fingerprint string, seen time.Time) erro
 	if seen.IsZero() {
 		return errors.New("registry: last seen time is required")
 	}
-	return registry.change(func(clients map[string]Client) (string, error) {
-		client, ok := clients[fingerprint]
-		if !ok {
-			return "", ErrNotFound
-		}
-		if seen.After(client.LastSeen) {
-			client.LastSeen = seen.UTC()
-			clients[fingerprint] = client
-		}
-		return "", nil
-	})
+	seen = seen.UTC()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	client, ok := registry.clients[fingerprint]
+	if !ok {
+		return ErrNotFound
+	}
+	if !seen.After(client.LastSeen) {
+		return nil
+	}
+	client.LastSeen = seen
+	registry.clients[fingerprint] = client
+	registry.seenDirty = true
+	return nil
+}
+
+func (registry *Registry) FlushLastSeen() error {
+	registry.writeMu.Lock()
+	defer registry.writeMu.Unlock()
+	registry.mu.RLock()
+	if !registry.seenDirty {
+		registry.mu.RUnlock()
+		return nil
+	}
+	snapshot := maps.Clone(registry.clients)
+	registry.mu.RUnlock()
+	if err := registry.write(registry.path, snapshot); err != nil {
+		return err
+	}
+	registry.mu.Lock()
+	registry.publishReconciled(snapshot)
+	registry.mu.Unlock()
+	return nil
 }
 
 func (registry *Registry) ReportBuild(fingerprint, buildID string) error {
@@ -153,10 +191,7 @@ func (registry *Registry) setEnabled(fingerprint string, enabled bool) error {
 }
 
 func (registry *Registry) change(update func(map[string]Client) (string, error)) error {
-	registry.mu.Lock()
-	fingerprint, err := registry.apply(update)
-	listener := registry.onChange
-	registry.mu.Unlock()
+	fingerprint, listener, err := registry.commit(update)
 	if err != nil {
 		return err
 	}
@@ -166,20 +201,44 @@ func (registry *Registry) change(update func(map[string]Client) (string, error))
 	return nil
 }
 
-func (registry *Registry) apply(update func(map[string]Client) (string, error)) (string, error) {
+// Lock order: writeMu precedes mu. Both are released before notifying listeners.
+func (registry *Registry) commit(update func(map[string]Client) (string, error)) (string, func(string), error) {
+	registry.writeMu.Lock()
+	defer registry.writeMu.Unlock()
+	registry.mu.RLock()
 	next := maps.Clone(registry.clients)
 	fingerprint, err := update(next)
-	if err != nil {
-		return "", err
+	changed := err == nil && !maps.Equal(next, registry.clients)
+	registry.mu.RUnlock()
+	if err != nil || !changed {
+		return "", nil, err
 	}
-	if maps.Equal(next, registry.clients) {
-		return "", nil
+	if err := registry.write(registry.path, next); err != nil {
+		return "", nil, err
 	}
-	if err := writeClients(registry.path, next); err != nil {
-		return "", err
+	registry.mu.Lock()
+	registry.publishReconciled(next)
+	listener := registry.onChange
+	registry.mu.Unlock()
+	return fingerprint, listener, nil
+}
+
+func (registry *Registry) publishReconciled(candidate map[string]Client) {
+	published := candidate
+	dirty := false
+	for fingerprint, entry := range candidate {
+		current, ok := registry.clients[fingerprint]
+		if ok && current.LastSeen.After(entry.LastSeen) {
+			if !dirty {
+				published = maps.Clone(candidate)
+				dirty = true
+			}
+			entry.LastSeen = current.LastSeen
+			published[fingerprint] = entry
+		}
 	}
-	registry.clients = next
-	return fingerprint, nil
+	registry.clients = published
+	registry.seenDirty = dirty
 }
 
 func checkAvailable(clients map[string]Client, name, fingerprint string) error {

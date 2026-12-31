@@ -5,14 +5,21 @@ import (
 	"reflect"
 	"testing"
 	"testing/fstest"
+	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 type fakeWindow struct {
+	id      uint
 	calls   []string
+	js      []string
 	visible bool
+	hwnd    unsafe.Pointer
+	bg      application.RGBA
 }
+
+func (w *fakeWindow) ID() uint { return w.id }
 
 func (w *fakeWindow) Show() application.Window {
 	w.calls = append(w.calls, "show")
@@ -34,7 +41,24 @@ func (w *fakeWindow) Focus() {
 	w.calls = append(w.calls, "focus")
 }
 
+func (w *fakeWindow) Close() {
+	w.calls = append(w.calls, "close")
+}
+
+func (w *fakeWindow) ExecJS(js string) {
+	w.calls = append(w.calls, "execjs")
+	w.js = append(w.js, js)
+}
+
 func (w *fakeWindow) IsVisible() bool { return w.visible }
+
+func (w *fakeWindow) NativeWindow() unsafe.Pointer { return w.hwnd }
+
+func (w *fakeWindow) SetBackgroundColour(color application.RGBA) application.Window {
+	w.bg = color
+	w.calls = append(w.calls, "bg")
+	return nil
+}
 
 type fakeTray struct {
 	icon    []byte
@@ -51,15 +75,24 @@ func (t *fakeTray) SetTooltip(tooltip string) {
 }
 
 func TestCloseHidesAndShowRestores(t *testing.T) {
-	window := &fakeWindow{}
-	shell := &Shell{window: window, dispatch: func(fn func()) { fn() }}
+	window := &fakeWindow{id: 1, visible: true}
+	shell := &Shell{
+		state:       stateOpen,
+		window:      window,
+		windowID:    1,
+		generation:  1,
+		started:     true,
+		gracePeriod: defaultGracePeriod,
+		dispatch:    func(fn func()) { fn() },
+		afterFunc:   newFakeClock().afterFunc,
+	}
 	event := application.NewWindowEvent()
-	shell.onClosing(event)
+	shell.onWindowClosing(window.ID(), event)
 	if !event.IsCancelled() {
 		t.Fatal("close must be cancelled before hiding the window")
 	}
 	shell.Show()
-	want := []string{"hide", "show", "unminimize", "focus"}
+	want := []string{"hide", "execjs", "show", "unminimize", "focus", "execjs"}
 	if !reflect.DeepEqual(window.calls, want) {
 		t.Fatalf("window calls = %v, want %v", window.calls, want)
 	}
@@ -94,23 +127,29 @@ func TestSetState(t *testing.T) {
 }
 
 func TestActionsWaitForGUIDispatch(t *testing.T) {
-	window := &fakeWindow{}
+	window := &fakeWindow{id: 1, visible: true}
 	tray := &fakeTray{}
 	var pending []func()
 	shell := &Shell{
-		window: window,
-		tray:   tray,
-		icons:  DefaultTrayIcons(),
+		state:       stateOpen,
+		window:      window,
+		windowID:    1,
+		generation:  1,
+		started:     true,
+		gracePeriod: defaultGracePeriod,
+		tray:        tray,
+		icons:       DefaultTrayIcons(),
 		dispatch: func(fn func()) {
 			pending = append(pending, fn)
 		},
+		afterFunc: newFakeClock().afterFunc,
 	}
 	shell.Show()
 	if err := shell.SetState(Degraded, "starting"); err != nil {
 		t.Fatal(err)
 	}
 	event := application.NewWindowEvent()
-	shell.onClosing(event)
+	shell.onWindowClosing(window.ID(), event)
 	if !event.IsCancelled() {
 		t.Fatal("close must be cancelled without waiting for GUI dispatch")
 	}
@@ -120,7 +159,7 @@ func TestActionsWaitForGUIDispatch(t *testing.T) {
 	for _, fn := range pending {
 		fn()
 	}
-	want := []string{"show", "unminimize", "focus", "hide"}
+	want := []string{"show", "unminimize", "focus", "hide", "execjs"}
 	if !reflect.DeepEqual(window.calls, want) {
 		t.Fatalf("window calls = %v, want %v", window.calls, want)
 	}

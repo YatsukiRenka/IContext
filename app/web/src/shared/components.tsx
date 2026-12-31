@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Card, Skeleton, SkeletonItem } from "@fluentui/react-components";
 import { FolderOpenRegular } from "@fluentui/react-icons";
-import { useCountUp } from "./hooks";
+import { useCountUp, useDocumentVisible } from "./hooks";
 import { formatNumber } from "./format";
 import { useI18n } from "./i18n";
 import type { HealthState } from "./types";
@@ -19,7 +19,8 @@ export function PageHeader({ title, subtitle, actions, badge }: {
 export function LiveBadge({ children, state = "ok", pulse = true }: {
   children: ReactNode; state?: HealthState; pulse?: boolean;
 }) {
-  return <span className={"live-badge" + (pulse ? " pulse" : "")} data-state={state}>
+  const visible = useDocumentVisible();
+  return <span className={"live-badge" + (pulse ? " pulse" : "")} data-state={state} data-paused={visible ? "false" : "true"}>
     <span className="status-dot" aria-hidden="true" />{children}
   </span>;
 }

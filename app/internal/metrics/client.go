@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	DefaultBaseURL = "http://127.0.0.1:9090"
-	RequestTimeout = 5 * time.Second
-	cacheTTL       = 5 * time.Second
-	maxConcurrent  = 6
+	DefaultBaseURL  = "http://127.0.0.1:9090"
+	RequestTimeout  = 5 * time.Second
+	cacheTTL        = 5 * time.Second
+	maxConcurrent   = 6
+	maxResponseBody = 16 * 1024 * 1024
 )
 
 type Client struct {
@@ -72,6 +73,21 @@ func NewClient(baseURL string, httpClient *http.Client) (*Client, error) {
 	}, nil
 }
 
+func NewTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:               nil,
+		DisableKeepAlives:   false,
+		MaxIdleConns:        maxConcurrent,
+		MaxIdleConnsPerHost: maxConcurrent,
+		MaxConnsPerHost:     maxConcurrent,
+		IdleConnTimeout:     30 * time.Second,
+	}
+}
+
+func (client *Client) CloseIdleConnections() {
+	client.http.CloseIdleConnections()
+}
+
 func localHTTPClient(injected *http.Client) *http.Client {
 	client := http.Client{Timeout: RequestTimeout}
 	if injected != nil {
@@ -81,9 +97,8 @@ func localHTTPClient(injected *http.Client) *http.Client {
 		client.Timeout = RequestTimeout
 	}
 	if client.Transport == nil {
-		client.Transport = &http.Transport{Proxy: nil, DisableKeepAlives: true}
-	}
-	if transport, ok := client.Transport.(*http.Transport); ok {
+		client.Transport = NewTransport()
+	} else if transport, ok := client.Transport.(*http.Transport); ok {
 		transport = transport.Clone()
 		transport.Proxy = nil
 		client.Transport = transport
@@ -127,9 +142,13 @@ func (client *Client) query(ctx context.Context, path, resultType string, parame
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	limit := &io.LimitedReader{R: response.Body, N: maxResponseBody}
+	defer func() {
+		_, _ = io.Copy(io.Discard, limit)
+		_ = response.Body.Close()
+	}()
 	var body apiResponse
-	decodeErr := json.NewDecoder(io.LimitReader(response.Body, 16*1024*1024)).Decode(&body)
+	decodeErr := json.NewDecoder(limit).Decode(&body)
 	if body.Status == "error" {
 		return nil, fmt.Errorf("metrics: Prometheus %s: %s", body.ErrorType, body.Error)
 	}

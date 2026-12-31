@@ -19,7 +19,7 @@ func Write(path string, data []byte) error {
 	if err := writeAndClose(file, data); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	if err := replaceFile(file.Name(), path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
 	return nil

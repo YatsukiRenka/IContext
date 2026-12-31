@@ -73,7 +73,7 @@ type Options struct {
 	LookPath              func(string) (string, error)
 	PollInterval          time.Duration
 	Log                   func(string)
-	KnownIndexed          func(string) (int64, bool)
+	KnownIndexed          func(context.Context, string) (int64, bool)
 	StderrLogPath         string
 	SaveIndexState        func(string, *config.IndexCompletion, bool) error
 	SaveAutoRepairFailure func(config.AutoRepairFailure) error

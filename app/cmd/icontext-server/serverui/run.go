@@ -44,6 +44,14 @@ func Run(args []string, output io.Writer) error {
 	return runGUI(options, executable, output)
 }
 
+func shellOptions(options launchOptions, service *Service) gui.Options {
+	return gui.Options{
+		Name: appName, Title: "IContext \u670d\u52a1\u7aef", Assets: server.Assets,
+		Services: []application.Service{application.NewService(service)}, StartHidden: options.minimized,
+		ThemeStore: config.NewServerThemeStore(options.dataDir),
+	}
+}
+
 func runGUI(options launchOptions, executable string, output io.Writer) error {
 	logPath := filepath.Join(options.dataDir, "logs", "server.log")
 	desktop, err := newDesktop(executable)
@@ -51,11 +59,7 @@ func runGUI(options launchOptions, executable string, output io.Writer) error {
 		return err
 	}
 	service := newService(nil, desktop, log.New(io.Discard, "", 0), logPath, Version)
-	shell, err := gui.New(gui.Options{
-		Name: appName, Title: "IContext \u670d\u52a1\u7aef", Assets: server.Assets,
-		Services: []application.Service{application.NewService(service)}, StartHidden: options.minimized,
-		ThemeStore: config.NewServerThemeStore(options.dataDir),
-	})
+	shell, err := gui.New(shellOptions(options, service))
 	if err != nil {
 		return err
 	}

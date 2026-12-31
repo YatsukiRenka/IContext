@@ -222,14 +222,14 @@ func (indexer *Indexer) RemoveQueued(path string) error {
 	return errors.New("\u6b64\u6587\u4ef6\u5939\u4e0d\u5728\u7b49\u5f85\u961f\u5217\u4e2d\uff0c\u8bf7\u5237\u65b0\u3002")
 }
 
-func (indexer *Indexer) alreadyIndexed(path string) (snapshotEntry, bool) {
+func (indexer *Indexer) alreadyIndexed(ctx context.Context, path string) (snapshotEntry, bool) {
 	for existing, entry := range readSnapshot(indexer.options.SnapshotPath) {
 		if folders.Key(existing) == folders.Key(path) && entry.Status == "indexed" {
 			return entry, true
 		}
 	}
 	if indexer.options.KnownIndexed != nil {
-		chunks, found := indexer.options.KnownIndexed(path)
+		chunks, found := indexer.options.KnownIndexed(ctx, path)
 		return snapshotEntry{Chunks: chunks}, found
 	}
 	return snapshotEntry{}, false

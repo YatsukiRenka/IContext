@@ -81,6 +81,7 @@ type LogsResponse struct {
 }
 
 func (service *ClientService) Status() StatusResponse {
+	service.requestMigrationRefresh(false)
 	core := service.options.core.Status()
 	settings := service.options.core.Settings()
 	service.mu.Lock()
@@ -90,14 +91,14 @@ func (service *ClientService) Status() StatusResponse {
 	service.mu.Unlock()
 	status.Update = service.Update()
 	status.Paired, status.Running, status.ServerID = core.Paired, core.Running, core.ServerID
-	status.Connecting = core.Paired && core.Running && (core.Connecting || (core.Connection.Path == pathsel.PathOffline && core.Connection.LastError == ""))
+	status.Connecting = isConnecting(core)
 	status.Path, status.RTTMS = core.Connection.Path, float64(core.Connection.RTT)/float64(time.Millisecond)
 	status.RTTSamplesMS = append([]float64{}, core.RTTSamplesMS...)
 	status.Version = appinfo.DisplayVersion()
 	status.BuildID = appinfo.BuildID
 	status.LAN, status.Relay = pathViews(core, settings)
 	status.Listeners = listenerViews(core, status.Migration, settings)
-	status.Tray = trayState(status)
+	status.Tray = deriveTrayState(status.Path, status.Connecting)
 	if status.LastError == "" && core.Paired {
 		status.LastError = core.LastError
 	}
@@ -105,6 +106,33 @@ func (service *ClientService) Status() StatusResponse {
 		status.LastError = core.Connection.LastError
 	}
 	return redactStatus(status, settings)
+}
+
+type traySnapshot struct {
+	path       string
+	connecting bool
+	tray       string
+}
+
+func isConnecting(core clientapp.Status) bool {
+	return core.Paired && core.Running && (core.Connecting || (core.Connection.Path == pathsel.PathOffline && core.Connection.LastError == ""))
+}
+
+func deriveTrayState(path string, connecting bool) string {
+	if path == pathsel.PathLAN || path == pathsel.PathRelay {
+		return "ok"
+	}
+	if connecting {
+		return "degraded"
+	}
+	return "offline"
+}
+
+func (service *ClientService) trayStatus() traySnapshot {
+	core := service.options.core.Status()
+	path := core.Connection.Path
+	connecting := isConnecting(core)
+	return traySnapshot{path: path, connecting: connecting, tray: deriveTrayState(path, connecting)}
 }
 
 func pathViews(core clientapp.Status, settings config.Client) (PathView, PathView) {
@@ -141,35 +169,26 @@ func listenerViews(core clientapp.Status, migration MigrationStatus, settings co
 		listener := core.Listeners[name]
 		configured := settings.Listeners[name]
 		view := ListenerView{Target: name, Address: net.JoinHostPort("127.0.0.1", strconv.Itoa(configured.Port)), Enabled: configured.Enabled, Listening: listener.Listening, LastError: listener.LastError}
-		view.LastError = listenerError(view, migration)
+		view.LastError = listenerError(view, configured.Port, migration)
 		views = append(views, view)
 	}
 	return views
 }
 
-func listenerError(listener ListenerView, migration MigrationStatus) string {
+func listenerError(listener ListenerView, port int, migration MigrationStatus) string {
 	if listener.Listening || !listener.Enabled || listener.LastError != "" {
 		return listener.LastError
 	}
 	for _, conflict := range migration.Conflicts {
-		if conflict.Target == listener.Target {
+		if conflict.Target == listener.Target && conflict.Port == port {
 			return fmt.Sprintf("local TCP port %d is used by process %d", conflict.Port, conflict.PID)
 		}
 	}
 	return ""
 }
 
-func trayState(status StatusResponse) string {
-	if status.Path == pathsel.PathLAN || status.Path == pathsel.PathRelay {
-		return "ok"
-	}
-	if status.Connecting {
-		return "degraded"
-	}
-	return "offline"
-}
-
 func (service *ClientService) Settings() SettingsResponse {
+	service.requestMigrationRefresh(false)
 	settings := service.options.core.Settings()
 	view := settingsView(settings)
 	command, err := service.options.autostart.Get()

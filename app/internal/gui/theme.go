@@ -27,16 +27,27 @@ func newThemeService(store ThemeStore) *ThemeService {
 	return &ThemeService{store: store}
 }
 
+func (service *ThemeService) currentTheme() (config.Theme, error) {
+	service.mu.Lock()
+	theme, err := service.store.GetTheme()
+	service.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	return theme.OrSystem(), nil
+}
+
 func (service *ThemeService) GetTheme() (config.Theme, error) {
 	service.mu.Lock()
-	defer service.mu.Unlock()
 	theme, err := service.store.GetTheme()
+	apply := service.apply
+	service.mu.Unlock()
 	if err != nil {
 		return "", err
 	}
 	theme = theme.OrSystem()
-	if service.apply != nil {
-		service.apply(theme)
+	if apply != nil {
+		apply(theme)
 	}
 	return theme, nil
 }
@@ -46,12 +57,14 @@ func (service *ThemeService) SetTheme(theme config.Theme) error {
 		return errors.New("theme must be system, light, or dark")
 	}
 	service.mu.Lock()
-	defer service.mu.Unlock()
-	if err := service.store.SetTheme(theme); err != nil {
+	err := service.store.SetTheme(theme)
+	apply := service.apply
+	service.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	if service.apply != nil {
-		service.apply(theme)
+	if apply != nil {
+		apply(theme)
 	}
 	return nil
 }
@@ -61,9 +74,10 @@ func (service *ThemeService) SyncTheme(theme config.Theme) error {
 		return errors.New("resolved theme must be light or dark")
 	}
 	service.mu.Lock()
-	defer service.mu.Unlock()
-	if service.apply != nil {
-		service.apply(theme)
+	apply := service.apply
+	service.mu.Unlock()
+	if apply != nil {
+		apply(theme)
 	}
 	return nil
 }
@@ -81,19 +95,22 @@ func (store *memoryThemeStore) SetTheme(theme config.Theme) error {
 	return nil
 }
 
-func windowTheme(theme config.Theme) application.Theme {
-	switch theme {
-	case config.ThemeLight:
-		return application.Light
-	case config.ThemeDark:
-		return application.Dark
-	default:
-		return application.SystemDefault
+func resolveTheme(theme config.Theme) config.Theme {
+	if theme == config.ThemeDark || (theme == config.ThemeSystem && systemDark()) {
+		return config.ThemeDark
 	}
+	return config.ThemeLight
+}
+
+func windowTheme(theme config.Theme) application.Theme {
+	if resolveTheme(theme) == config.ThemeDark {
+		return application.Dark
+	}
+	return application.Light
 }
 
 func themeBackground(theme config.Theme) application.RGBA {
-	if theme == config.ThemeDark || (theme == config.ThemeSystem && systemDark()) {
+	if resolveTheme(theme) == config.ThemeDark {
 		return application.RGBA{Red: 32, Green: 32, Blue: 32, Alpha: 255}
 	}
 	return application.RGBA{Red: 243, Green: 243, Blue: 243, Alpha: 255}

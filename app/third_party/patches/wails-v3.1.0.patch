@@ -1,0 +1,391 @@
+diff --git a/pkg/application/webview_window.go b/pkg/application/webview_window.go
+index 00214aa..d2cc3d8 100644
+--- a/pkg/application/webview_window.go
++++ b/pkg/application/webview_window.go
+@@ -298,6 +298,20 @@ func (w *WebviewWindow) markAsDestroyed() {
+ 	w.destroyed = true
+ 	w.destroyedLock.Unlock()
+ 
++	// Cancel all pending async calls for this window
++	if globalApplication != nil && globalApplication.messageProcessor != nil {
++		globalApplication.messageProcessor.CancelWindowCalls(w.id)
++	}
++
++	// Run and clear registered application event cancellers once.
++	w.cancellersLock.Lock()
++	cancellers := w.cancellers
++	w.cancellers = nil
++	w.cancellersLock.Unlock()
++	for _, cancelFunc := range cancellers {
++		cancelFunc()
++	}
++
+ 	// Release anyone blocked on a full queue. Done outside destroyedLock so the
+ 	// lock order between it and eventQueueMu is always one-way.
+ 	w.closeEventQueue()
+diff --git a/pkg/application/webview_window_windows.go b/pkg/application/webview_window_windows.go
+index 797c3e4..d3697e6 100644
+--- a/pkg/application/webview_window_windows.go
++++ b/pkg/application/webview_window_windows.go
+@@ -600,7 +600,14 @@ func (w *windowsWebviewWindow) run() {
+ 		nil)
+ 
+ 	if w.hwnd == 0 {
+-		globalApplication.fatal("unable to create window")
++		globalApplication.error("unable to create window %q", options.Title)
++		if w.menu != nil {
++			w.menu.Destroy()
++			w.menu = nil
++		}
++		w.parent.markAsDestroyed()
++		globalApplication.Window.Remove(w.parent.id)
++		return
+ 	}
+ 
+ 	// Seed the last-known DPI so the first un-minimise has a baseline to compare
+@@ -618,7 +625,19 @@ func (w *windowsWebviewWindow) run() {
+ 	}
+ 
+ 	if !w.setupChromium(false) {
+-		globalApplication.fatal("unable to initialise WebView2 for window %q", options.Title)
++		globalApplication.error("unable to initialise WebView2 for window %q", options.Title)
++		if w.chromium != nil {
++			w.chromium.Close()
++		}
++		if w.menu != nil {
++			w32.SetMenu(w.hwnd, 0)
++			w.menu.Destroy()
++			w.menu = nil
++		}
++		w.parent.markAsDestroyed()
++		w32.DestroyWindow(w.hwnd)
++		w.hwnd = 0
++		globalApplication.Window.Remove(w.parent.id)
+ 		return
+ 	}
+ 
+@@ -973,6 +992,13 @@ func (w *windowsWebviewWindow) setRelativePosition(x int, y int) {
+ 
+ func (w *windowsWebviewWindow) destroy() {
+ 	w.requestCancellation.close()
++	if w.chromium != nil {
++		w.chromium.Close()
++	}
++	if w.menubarTheme != nil {
++		w.menubarTheme.Destroy()
++		w.menubarTheme = nil
++	}
+ 	// Re-enable parent window if this was a modal window
+ 	if w.parentHWND != 0 {
+ 		w32.EnableWindow(w.parentHWND, true)
+@@ -1640,6 +1666,7 @@ func (w *windowsWebviewWindow) updateTheme(isDarkMode bool) {
+ 	// Clear any existing theme first
+ 	if w.menubarTheme != nil && !menuIsDarkMode {
+ 		// Reset menu to default Windows theme when switching to light mode
++		w.menubarTheme.Destroy()
+ 		w.menubarTheme = nil
+ 		if w.menu != nil {
+ 			// Clear the menu background by setting it to default
+@@ -1668,6 +1695,9 @@ func (w *windowsWebviewWindow) updateTheme(isDarkMode bool) {
+ 				modeStr = "dark"
+ 			}
+ 			globalApplication.debug("Setting custom "+modeStr+" menubar theme", "window", w.parent.id)
++			if w.menubarTheme != nil {
++				w.menubarTheme.Destroy()
++			}
+ 			w.menubarTheme = &w32.MenuBarTheme{
+ 				TitleBarBackground:     userTheme.Default.Background,
+ 				TitleBarText:           userTheme.Default.Text,
+@@ -1688,6 +1718,9 @@ func (w *windowsWebviewWindow) updateTheme(isDarkMode bool) {
+ 		} else if userTheme == nil && menuIsDarkMode {
+ 			// Use default dark theme if no custom theme provided
+ 			globalApplication.debug("Setting default dark menubar theme", "window", w.parent.id)
++			if w.menubarTheme != nil {
++				w.menubarTheme.Destroy()
++			}
+ 			w.menubarTheme = &w32.MenuBarTheme{
+ 				TitleBarBackground:     w32.RGBptr(45, 45, 45),    // Dark titlebar
+ 				TitleBarText:           w32.RGBptr(222, 222, 222), // Slightly muted white
+@@ -1814,8 +1847,27 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
+ 		}()
+ 
+ 		// Now do the actual close
++		if w.visibilityTimeout != nil {
++			w.visibilityTimeout.Stop()
++			w.visibilityTimeout = nil
++		}
+ 		w.requestCancellation.close()
+-		w.chromium.ShuttingDown()
++		if w.chromium != nil {
++			w.chromium.Close()
++		}
++		if w.currentlyOpenContextMenu != nil {
++			w.currentlyOpenContextMenu.Destroy()
++			w.currentlyOpenContextMenu = nil
++		}
++		if w.menu != nil {
++			w32.SetMenu(w.hwnd, 0)
++			w.menu.Destroy()
++			w.menu = nil
++		}
++		if w.menubarTheme != nil {
++			w.menubarTheme.Destroy()
++			w.menubarTheme = nil
++		}
+ 		return w32.DefWindowProc(w.hwnd, w32.WM_CLOSE, 0, 0)
+ 	case w32.WM_SETCURSOR:
+ 		if w.compositionCursor != 0 && w32.LOWORD(uint32(lparam)) == w32.HTCLIENT {
+@@ -2302,6 +2354,7 @@ func (w *windowsWebviewWindow) resyncWebviewRasterizationScale() bool {
+ 	if controller3 == nil {
+ 		return false
+ 	}
++	defer controller3.Release()
+ 	dpiX, _ := w.DPI()
+ 	if dpiX == 0 {
+ 		return false
+@@ -2553,18 +2606,18 @@ func (w *windowsWebviewWindow) processRequest(
+ // discarded and retried within the existing attempt budget, rather than a
+ // single failed settings COM call taking down the whole host (#6167).
+ func (w *windowsWebviewWindow) setupChromiumConfigError(recovering bool, err error) bool {
+-	if !recovering {
+-		globalApplication.handleFatalError(err)
++	if recovering {
++		globalApplication.error("webview2: controller recovery configuration failed: %v", err)
+ 		return false
+ 	}
+-	globalApplication.error("webview2: controller recovery configuration failed: %v", err)
++	globalApplication.error("webview2: controller configuration failed: %v", err)
+ 	return false
+ }
+ 
+ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
+ 	chromium := w.chromium
+ 	defer func() {
+-		if recovering && !ready {
++		if !ready {
+ 			chromium.Close()
+ 		}
+ 	}()
+@@ -2632,12 +2685,12 @@ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
+ 	chromium.MoveFocusRequestedCallback = w.moveFocusRequested
+ 	chromium.ProcessFailedCallback = w.processFailed
+ 
+-	if recovering {
+-		if err := chromium.EmbedWithError(w.hwnd); err != nil {
++	if err := chromium.EmbedWithError(w.hwnd); err != nil {
++		if recovering {
+ 			globalApplication.error("webview2: controller recovery failed: %v", err)
+-			return false
++		} else {
++			globalApplication.error("webview2: controller initialisation failed: %v", err)
+ 		}
+-	} else if !chromium.Embed(w.hwnd) {
+ 		return false
+ 	}
+ 
+@@ -2683,6 +2736,7 @@ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
+ 	// the rasterization scale keeps exactly one writer.
+ 	if controller := chromium.GetController(); controller != nil {
+ 		if c3 := controller.GetICoreWebView2Controller3(); c3 != nil {
++			defer c3.Release()
+ 			wantDetection := !globalApplication.options.Windows.UseVisualHosting
+ 			if err := c3.PutShouldDetectMonitorScaleChanges(wantDetection); err != nil {
+ 				globalApplication.error("webview2: set monitor scale detection to %v: %v", wantDetection, err)
+diff --git a/pkg/w32/menubar.go b/pkg/w32/menubar.go
+index ada74e4..a268b4e 100644
+--- a/pkg/w32/menubar.go
++++ b/pkg/w32/menubar.go
+@@ -233,6 +233,28 @@ func (d *MenuBarTheme) Init() {
+ 	d.menuSelectedBackgroundBrush = CreateSolidBrush(*d.MenuSelectedBackground)
+ }
+ 
++func (d *MenuBarTheme) Destroy() {
++	if d == nil {
++		return
++	}
++	if d.titleBarBackgroundBrush != 0 {
++		DeleteObject(HGDIOBJ(d.titleBarBackgroundBrush))
++		d.titleBarBackgroundBrush = 0
++	}
++	if d.menuBarBackgroundBrush != 0 {
++		DeleteObject(HGDIOBJ(d.menuBarBackgroundBrush))
++		d.menuBarBackgroundBrush = 0
++	}
++	if d.menuHoverBackgroundBrush != 0 {
++		DeleteObject(HGDIOBJ(d.menuHoverBackgroundBrush))
++		d.menuHoverBackgroundBrush = 0
++	}
++	if d.menuSelectedBackgroundBrush != 0 {
++		DeleteObject(HGDIOBJ(d.menuSelectedBackgroundBrush))
++		d.menuSelectedBackgroundBrush = 0
++	}
++}
++
+ // SetMenuBackground sets the menu background brush directly
+ func (d *MenuBarTheme) SetMenuBackground(hmenu HMENU) {
+ 	var mi MENUINFO
+diff --git a/pkg/w32/window.go b/pkg/w32/window.go
+index fff2d93..248277c 100644
+--- a/pkg/w32/window.go
++++ b/pkg/w32/window.go
+@@ -123,10 +123,25 @@ func SetClassCursor(hwnd uintptr, cursor HCURSOR) {
+ 	setClassLongPtr(hwnd, GCLP_HCURSOR, cursor)
+ }
+ 
++var (
++	backgroundBrushesMu sync.Mutex
++	backgroundBrushes   = make(map[uint32]uintptr)
++)
++
+ func SetBackgroundColour(hwnd uintptr, r, g, b uint8) {
+ 	col := uint32(r) | uint32(g)<<8 | uint32(b)<<16
+-	hbrush, _, _ := procCreateSolidBrush.Call(uintptr(col))
+-	setClassLongPtr(hwnd, GCLP_HBRBACKGROUND, hbrush)
++	backgroundBrushesMu.Lock()
++	hbrush, ok := backgroundBrushes[col]
++	if !ok {
++		hbrush, _, _ = procCreateSolidBrush.Call(uintptr(col))
++		if hbrush != 0 {
++			backgroundBrushes[col] = hbrush
++		}
++	}
++	backgroundBrushesMu.Unlock()
++	if hbrush != 0 {
++		setClassLongPtr(hwnd, GCLP_HBRBACKGROUND, hbrush)
++	}
+ }
+ 
+ func IsWindowNormal(hwnd uintptr) bool {
+diff --git a/internal//webview2//pkg//edge/ICoreWebView2Controller3.go b/internal//webview2//pkg//edge/ICoreWebView2Controller3.go
+index a9759a2..8910ade 100644
+--- a/internal//webview2//pkg//edge/ICoreWebView2Controller3.go
++++ b/internal//webview2//pkg//edge/ICoreWebView2Controller3.go
+@@ -56,6 +56,11 @@ func (i *ICoreWebView2Controller3) AddRef() uintptr {
+ 	return refCounter
+ }
+ 
++func (i *ICoreWebView2Controller3) Release() uintptr {
++	refCounter, _, _ := i.Vtbl.Release.Call(uintptr(unsafe.Pointer(i)))
++	return refCounter
++}
++
+ func (i *ICoreWebView2Controller) GetICoreWebView2Controller3() *ICoreWebView2Controller3 {
+ 	var result *ICoreWebView2Controller3
+ 
+diff --git a/internal//webview2//pkg//edge/ICoreWebView2Settings4.go b/internal//webview2//pkg//edge/ICoreWebView2Settings4.go
+index a18fae7..4258537 100644
+--- a/internal//webview2//pkg//edge/ICoreWebView2Settings4.go
++++ b/internal//webview2//pkg//edge/ICoreWebView2Settings4.go
+@@ -47,6 +47,11 @@ func (i *ICoreWebView2Settings4) AddRef() uintptr {
+ 	return refCounter
+ }
+ 
++func (i *ICoreWebView2Settings4) Release() uintptr {
++	refCounter, _, _ := i.Vtbl.Release.Call(uintptr(unsafe.Pointer(i)))
++	return refCounter
++}
++
+ func (i *ICoreWebViewSettings) GetICoreWebView2Settings4() *ICoreWebView2Settings4 {
+ 	var result *ICoreWebView2Settings4
+ 
+diff --git a/internal//webview2//pkg//edge/ICoreWebView2Settings6.go b/internal//webview2//pkg//edge/ICoreWebView2Settings6.go
+index f788879..f39a53e 100644
+--- a/internal//webview2//pkg//edge/ICoreWebView2Settings6.go
++++ b/internal//webview2//pkg//edge/ICoreWebView2Settings6.go
+@@ -51,6 +51,11 @@ func (i *ICoreWebView2Settings6) AddRef() uintptr {
+ 	return refCounter
+ }
+ 
++func (i *ICoreWebView2Settings6) Release() uintptr {
++	refCounter, _, _ := i.Vtbl.Release.Call(uintptr(unsafe.Pointer(i)))
++	return refCounter
++}
++
+ func (i *ICoreWebViewSettings) GetICoreWebView2Settings6() *ICoreWebView2Settings6 {
+ 	var result *ICoreWebView2Settings6
+ 
+diff --git a/internal//webview2//pkg//edge/ICoreWebView2Settings9.go b/internal//webview2//pkg//edge/ICoreWebView2Settings9.go
+index e80ba2e..9dbde1e 100644
+--- a/internal//webview2//pkg//edge/ICoreWebView2Settings9.go
++++ b/internal//webview2//pkg//edge/ICoreWebView2Settings9.go
+@@ -58,6 +58,11 @@ func (i *ICoreWebView2Settings9) AddRef() uintptr {
+ 	return refCounter
+ }
+ 
++func (i *ICoreWebView2Settings9) Release() uintptr {
++	refCounter, _, _ := i.Vtbl.Release.Call(uintptr(unsafe.Pointer(i)))
++	return refCounter
++}
++
+ func (i *ICoreWebViewSettings) GetICoreWebView2Settings9() *ICoreWebView2Settings9 {
+ 	var result *ICoreWebView2Settings9
+ 
+diff --git a/internal//webview2//pkg//edge/chromium.go b/internal//webview2//pkg//edge/chromium.go
+index b9e29fb..a3d25f2 100644
+--- a/internal//webview2//pkg//edge/chromium.go
++++ b/internal//webview2//pkg//edge/chromium.go
+@@ -1092,7 +1092,12 @@ func (e *Chromium) GetIsSwipeNavigationEnabled() (bool, error) {
+ 	if err != nil {
+ 		return false, err
+ 	}
++	defer webview2Settings.Release()
+ 	webview2Settings6 := webview2Settings.GetICoreWebView2Settings6()
++	if webview2Settings6 == nil {
++		return false, UnsupportedCapabilityError
++	}
++	defer webview2Settings6.Release()
+ 	var result bool
+ 	result, err = webview2Settings6.GetIsSwipeNavigationEnabled()
+ 	if err != nil {
+@@ -1117,7 +1122,12 @@ func (e *Chromium) PutIsGeneralAutofillEnabled(value bool) error {
+ 	if err != nil {
+ 		return err
+ 	}
++	defer webview2Settings.Release()
+ 	webview2Settings4 := webview2Settings.GetICoreWebView2Settings4()
++	if webview2Settings4 == nil {
++		return UnsupportedCapabilityError
++	}
++	defer webview2Settings4.Release()
+ 	return webview2Settings4.PutIsGeneralAutofillEnabled(value)
+ }
+ 
+@@ -1132,7 +1142,12 @@ func (e *Chromium) PutIsPasswordAutosaveEnabled(value bool) error {
+ 	if err != nil {
+ 		return err
+ 	}
++	defer webview2Settings.Release()
+ 	webview2Settings4 := webview2Settings.GetICoreWebView2Settings4()
++	if webview2Settings4 == nil {
++		return UnsupportedCapabilityError
++	}
++	defer webview2Settings4.Release()
+ 	return webview2Settings4.PutIsPasswordAutosaveEnabled(value)
+ }
+ 
+@@ -1144,7 +1159,12 @@ func (e *Chromium) PutIsSwipeNavigationEnabled(enabled bool) error {
+ 	if err != nil {
+ 		return err
+ 	}
++	defer webview2Settings.Release()
+ 	webview2Settings6 := webview2Settings.GetICoreWebView2Settings6()
++	if webview2Settings6 == nil {
++		return UnsupportedCapabilityError
++	}
++	defer webview2Settings6.Release()
+ 	err = webview2Settings6.PutIsSwipeNavigationEnabled(enabled)
+ 	if err != nil {
+ 		return err
+@@ -1160,10 +1180,12 @@ func (e *Chromium) PutIsNonClientRegionSupportEnabled(enabled bool) error {
+ 	if err != nil {
+ 		return err
+ 	}
++	defer webview2Settings.Release()
+ 	webview2Settings9 := webview2Settings.GetICoreWebView2Settings9()
+ 	if webview2Settings9 == nil {
+ 		return UnsupportedCapabilityError
+ 	}
++	defer webview2Settings9.Release()
+ 	return webview2Settings9.PutIsNonClientRegionSupportEnabled(enabled)
+ }
+ 

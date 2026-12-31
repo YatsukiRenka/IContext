@@ -22,6 +22,74 @@ function Invoke-Npm {
     }
 }
 
+function Move-ToRecycleBin {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    $target = [System.IO.Path]::GetFullPath($Path)
+    if (Test-Path -LiteralPath $target -PathType Container) {
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(
+            $target,
+            [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+            [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin
+        )
+    } elseif (Test-Path -LiteralPath $target -PathType Leaf) {
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(
+            $target,
+            [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+            [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin
+        )
+    }
+}
+
+function Test-NoReparsePoint {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Root = $projectRoot
+    )
+
+    $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $fullTarget = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $candidates.Add($fullRoot)
+
+    $prefix = $fullRoot + '\'
+    if ($fullTarget.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $relative = $fullTarget.Substring($prefix.Length)
+        $current = $fullRoot
+        foreach ($segment in $relative.Split('\', [System.StringSplitOptions]::RemoveEmptyEntries)) {
+            $current = Join-Path $current $segment
+            $candidates.Add($current)
+        }
+    } elseif (-not $fullTarget.Equals($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $candidates.Add($fullTarget)
+    }
+
+    foreach ($candidate in $candidates) {
+        $item = Get-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+        if ($null -ne $item -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            throw ('Refusing to operate through a reparse point: {0}' -f $candidate)
+        }
+    }
+}
+
+function Assert-SafeFileTarget {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$AllowedRoot
+    )
+
+    $target = [System.IO.Path]::GetFullPath($Path)
+    $root = [System.IO.Path]::GetFullPath($AllowedRoot).TrimEnd('\') + '\'
+    if (-not $target.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ('Refusing to write file outside {0}: {1}' -f $AllowedRoot, $target)
+    }
+    Test-NoReparsePoint -Path $target
+    if (Test-Path -LiteralPath $target -PathType Container) {
+        throw ('Refusing to overwrite directory at file path: {0}' -f $target)
+    }
+}
+
 function Remove-BuildDirectory {
     param([Parameter(Mandatory = $true)][string]$Path)
 
@@ -30,8 +98,9 @@ function Remove-BuildDirectory {
     if (-not $target.StartsWith($allowedRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw ('Refusing to remove directory outside build: {0}' -f $target)
     }
+    Test-NoReparsePoint -Path $target
     if (Test-Path -LiteralPath $target) {
-        Remove-Item -LiteralPath $target -Recurse -Force
+        Move-ToRecycleBin -Path $target
     }
 }
 
@@ -59,6 +128,9 @@ function Test-Headless {
     $stdout = $LogPrefix + '.stdout.log'
     $stderr = $LogPrefix + '.stderr.log'
     $dataDir = $LogPrefix + '.smoke-' + [Guid]::NewGuid().ToString('N')
+    Assert-SafeFileTarget -Path $stdout -AllowedRoot $buildRoot
+    Assert-SafeFileTarget -Path $stderr -AllowedRoot $buildRoot
+    Test-NoReparsePoint -Path $dataDir
     New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
     if ($AppName -eq 'IContext Server') {
         $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
@@ -106,9 +178,14 @@ $buildLdflags = '-H windowsgui -X icontext/internal/appinfo.BuildID=' + $buildId
 function New-ZipFromDirectory {
     param([string]$Source, [string]$Archive)
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    if (Test-Path -LiteralPath $Archive) { Remove-Item -LiteralPath $Archive -Force }
+    $archiveTarget = [System.IO.Path]::GetFullPath($Archive)
+    Test-NoReparsePoint -Path $Source
+    Assert-SafeFileTarget -Path $archiveTarget -AllowedRoot $distRoot
+    if (Test-Path -LiteralPath $archiveTarget -PathType Leaf) {
+        Move-ToRecycleBin -Path $archiveTarget
+    }
     $root = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\') + '\'
-    $zip = [System.IO.Compression.ZipFile]::Open($Archive, [System.IO.Compression.ZipArchiveMode]::Create)
+    $zip = [System.IO.Compression.ZipFile]::Open($archiveTarget, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($file in Get-ChildItem -LiteralPath $Source -Recurse -File) {
             $name = $file.FullName.Substring($root.Length).Replace('\', '/')
@@ -130,12 +207,21 @@ try {
     try {
         Invoke-Npm -Arguments @('ci', '--no-audit', '--no-fund')
         Invoke-Npm -Arguments @('test')
+        Invoke-Npm -Arguments @('run', 'check')
         Invoke-Npm -Arguments @('run', 'build')
     } finally {
         Pop-Location
     }
     Invoke-Go -Arguments @('generate', './internal/gui')
-    $unformatted = @(& gofmt -l .)
+    $gofmtTargets = @(
+        Get-ChildItem -LiteralPath $projectRoot -Force | Where-Object {
+            if ($_.PSIsContainer) {
+                return @('.git', '.temp', '.worktree', 'build', 'dist') -notcontains $_.Name
+            }
+            return $_.Extension -eq '.go'
+        } | ForEach-Object { $_.Name }
+    )
+    $unformatted = @(& gofmt -l @gofmtTargets)
     if ($LASTEXITCODE -ne 0) {
         throw 'gofmt failed'
     }
@@ -145,10 +231,13 @@ try {
     Invoke-Go -Arguments @('vet', './...')
     Invoke-Go -Arguments @('test', './...')
 
+    Test-NoReparsePoint -Path $buildRoot
+    Test-NoReparsePoint -Path $distRoot
     New-Item -ItemType Directory -Path $buildRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
     foreach ($app in $apps) {
         $executable = Join-Path $buildRoot ($app.Name + '.exe')
+        Assert-SafeFileTarget -Path $executable -AllowedRoot $buildRoot
         Invoke-Go -Arguments @('build', '-buildvcs=false', '-ldflags', $buildLdflags, '-o', $executable, ('./cmd/' + $app.Name))
         Test-AppResources -Executable $executable -AppName $app.AppName
     }
@@ -173,6 +262,7 @@ try {
         $archive = Join-Path $distRoot $app.Archive
         New-ZipFromDirectory -Source $stage -Archive $archive
         $distExecutable = Join-Path $distRoot ($app.Name + '.exe')
+        Assert-SafeFileTarget -Path $distExecutable -AllowedRoot $distRoot
         Copy-Item -LiteralPath $packagedExecutable -Destination $distExecutable -Force
         Test-AppResources -Executable $distExecutable -AppName $app.AppName
         Write-Host ('Created {0}' -f $archive)
@@ -194,6 +284,7 @@ try {
         throw ('Server archive does not contain client/icontext-client.exe. Entries: {0}' -f ($archiveListing -join ', '))
     }
     $verifyRoot = Join-Path $buildRoot ('verify-' + [Guid]::NewGuid().ToString('N'))
+    Test-NoReparsePoint -Path $verifyRoot
     New-Item -ItemType Directory -Path $verifyRoot -Force | Out-Null
     try {
         Expand-Archive -LiteralPath $serverArchive -DestinationPath $verifyRoot -Force

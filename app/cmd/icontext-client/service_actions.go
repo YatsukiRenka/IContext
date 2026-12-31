@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"icontext/internal/clientapp"
 	"icontext/internal/config"
 	"icontext/internal/indexer"
 	"icontext/internal/mcpreg"
@@ -39,12 +40,12 @@ func (service *ClientService) ImportPairing() ActionResult {
 		return ActionResult{Cancelled: true}
 	}
 	if err := service.options.core.ImportPairing(data); err != nil {
-		return service.actionResult(err)
+		return service.actionResult(service.handleBindError(err))
 	}
 	err = service.ensureStarted()
 	service.syncUpdateRepairHold()
 	service.checkAutoRepair(service.ctx)
-	service.refreshMigration(service.ctx)
+	err = service.refreshMigrationAfterAction(err)
 	service.refreshMCP(service.ctx)
 	return service.actionResult(err)
 }
@@ -63,17 +64,35 @@ func (service *ClientService) SaveSettings(view SettingsView) ActionResult {
 		return service.actionResult(err)
 	}
 	if err := service.options.core.UpdateSettings(next); err != nil {
-		return service.actionResult(err)
+		return service.actionResult(service.handleBindError(err))
 	}
 	if err := service.setAutostart(next.Autostart, command != ""); err != nil {
-		return service.actionResult(errors.Join(err, service.options.core.UpdateSettings(previous)))
+		rollbackErr := service.handleBindError(service.options.core.UpdateSettings(previous))
+		return service.actionResult(errors.Join(err, rollbackErr))
 	}
 	err = service.ensureStarted()
 	service.syncUpdateRepairHold()
 	service.checkAutoRepair(service.ctx)
-	service.refreshMigration(service.ctx)
+	err = service.refreshMigrationAfterAction(err)
 	service.refreshMCP(service.ctx)
 	return service.actionResult(err)
+}
+
+func (service *ClientService) handleBindError(err error) error {
+	var bindErr *clientapp.ListenerBindError
+	if errors.As(err, &bindErr) {
+		return service.diagnoseBindFailure(service.ctx, err, bindErr)
+	}
+	return err
+}
+
+func (service *ClientService) refreshMigrationAfterAction(err error) error {
+	var bindErr *clientapp.ListenerBindError
+	if errors.As(err, &bindErr) {
+		return service.diagnoseBindFailure(service.ctx, err, bindErr)
+	}
+	service.refreshMigration(service.ctx)
+	return err
 }
 
 func applySettingsView(settings config.Client, view SettingsView) config.Client {

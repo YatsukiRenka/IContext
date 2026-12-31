@@ -3,6 +3,7 @@ import { Badge, Button, Field, Input, MessageBar, MessageBarBody, Switch, Toolti
 import { ArrowUndoRegular, CheckmarkRegular, FolderOpenRegular, InfoRegular, KeyRegular, LayerRegular, LockClosedRegular, PaintBrushRegular, PlugConnectedRegular, PowerRegular, SaveRegular, ShieldCheckmarkRegular, Wifi1Regular } from "@fluentui/react-icons";
 import { actionError } from "../shared/bridge";
 import { PageHeader, PageSkeleton } from "../shared/components";
+import { formatVersionLabel } from "../shared/format";
 import { AppearanceSettings, EmbeddingSettings, SettingsCard } from "../shared/settings-pieces";
 import { useI18n } from "../shared/i18n";
 import type { ActionResult, ServerBridge, ServerSettings, ServerSettingsUpdate, ServerStatus } from "../shared/types";
@@ -134,7 +135,7 @@ export function SettingsPage({ bridge, status, notify, refresh }: { bridge: Serv
         <p className="settings-hint"><LockClosedRegular />{t("敏感信息已加密保存在本机。")}</p>
       </SettingsCard>
       <SettingsCard title="关于" icon={<InfoRegular />} className="about-card">
-        <div className="about-product"><span className="about-symbol"><LayerRegular /></span><div><strong>{t("IContext Server")}</strong></div><Badge appearance="tint" color="subtle" size="small">v{status?.version ?? "0.1.0-dev"}</Badge></div>
+        <div className="about-product"><span className="about-symbol"><LayerRegular /></span><div><strong>{t("IContext Server")}</strong></div><Badge appearance="tint" color="subtle" size="small">v{formatVersionLabel(status?.version ?? "0.2.0-dev", t)}</Badge></div>
         <div className="about-bottom"><div><span>{t("服务器 ID")}</span><code>{status?.server_id || t("正在读取…")}</code></div><Button size="small" icon={<FolderOpenRegular />} disabled={Boolean(desktopBusy)} onClick={() => void desktopAction("folder", () => bridge.OpenDataFolder(), "已打开应用数据目录。")}>{t("打开数据目录")}</Button></div>
       </SettingsCard>
     </form>}

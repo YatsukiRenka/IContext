@@ -5,6 +5,7 @@
 ## Repository areas
 
 - app/ — Go desktop Server and Client plus the React/Vite web UI.
+- app/third_party/wails-v3 and app/third_party/patches/ — patched Wails v3.1.0 runtime for explicit COM/GDI cleanup and non-fatal WebView2 initialization errors.
 - deploy/ — Milvus, monitoring, exporter, Grafana, and frp templates.
 - docker-compose.yml and docker-compose.cpu.yml — unified GPU and CPU service stacks.
 - setup.ps1 and setup.sh — bootstrap and health verification.
@@ -17,12 +18,12 @@ Do not commit generated data, local .env files, private keys, pairing files, or 
 Run from app/:
 
 ~~~bash
-gofmt -l .
+gofmt -l cmd internal scripts third_party
 go vet ./...
 go test -count=1 ./...
 ~~~
 
-gofmt -l . should produce no filenames. Tests cover configuration migration, DPAPI behavior on Windows, pairing, discovery, TLS tunnel selection, indexing, updates, and headless mode.
+gofmt should produce no filenames across app/ Go sources, including the bundled Wails runtime. Tests cover configuration migration, DPAPI behavior on Windows, pairing, discovery, TLS tunnel selection, indexing, updates, desktop lifecycle, and headless mode.
 
 ## Web checks
 

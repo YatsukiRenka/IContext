@@ -146,6 +146,17 @@ func TestPersistenceAndTouchLastSeen(t *testing.T) {
 	if err := store.TouchLastSeen(alpha.Fingerprint, seen.Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	inMemory, ok := store.Lookup(alpha.Fingerprint)
+	if !ok || inMemory.Enabled || !inMemory.LastSeen.Equal(seen) {
+		t.Fatalf("in-memory last seen missing: %+v", inMemory)
+	}
+	beforeFlush, ok := openRegistry(t, dir).Lookup(alpha.Fingerprint)
+	if !ok || beforeFlush.Enabled || !beforeFlush.LastSeen.IsZero() {
+		t.Fatalf("last seen persisted before flush: %+v", beforeFlush)
+	}
+	if err := store.FlushLastSeen(); err != nil {
+		t.Fatal(err)
+	}
 	reloaded := openRegistry(t, dir)
 	got, ok := reloaded.Lookup(alpha.Fingerprint)
 	if !ok || got.Enabled || !got.Created.Equal(alpha.Created) || !got.LastSeen.Equal(seen) {

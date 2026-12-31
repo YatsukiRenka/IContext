@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Badge, Button, Card, ProgressBar } from "@fluentui/react-components";
 import { ArrowSyncCheckmarkRegular, BoxRegular, CheckmarkCircleRegular, ClockRegular, DismissCircleRegular, DismissRegular, DocumentRegular, FolderRegular, WarningRegular } from "@fluentui/react-icons";
 import { LiveBadge } from "../shared/components";
+import { useDocumentVisible } from "../shared/hooks";
 import { useI18n } from "../shared/i18n";
 import { formatNumber } from "../shared/format";
 import { formatIndexElapsed, formatIndexProgress, indexPercent, isIndexRunning } from "../shared/indexing";
@@ -27,13 +28,14 @@ function FinishedResult({ result }: { result: IndexResult }) {
 export function IndexProgress({ status, cancel, removeQueued, busy }: { status: IndexStatus | null; cancel(mode: "current" | "all"): void; removeQueued(path: string): void; busy: boolean }) {
   const { t, locale } = useI18n();
   const [now, setNow] = useState(Date.now);
+  const visible = useDocumentVisible();
   const running = isIndexRunning(status?.state);
   useEffect(() => {
-    if (!running) return;
+    if (!running || !visible) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [running, status?.started_at]);
+  }, [running, visible, status?.started_at]);
   if (!status || status.state === "idle") return null;
   const color = status.state === "failed" ? "error" : status.state === "done" || status.state === "already_indexed" ? "success" : "brand";
   const badgeState: HealthState = status.state === "failed" ? "offline" : running ? "degraded" : status.state === "canceled" ? "disabled" : "ok";

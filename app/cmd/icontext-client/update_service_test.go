@@ -240,3 +240,64 @@ func TestNewSessionsTriggerChecksWithoutWaitingForPeriodicTimer(t *testing.T) {
 		t.Fatal("periodic check interval changed")
 	}
 }
+
+func TestReadyForUpdateReclaimsProbeOnceOutsideActionLock(t *testing.T) {
+	service, core, queue := updateServiceFixture(t)
+	reclaims := 0
+	service.options.reclaimHiddenProbe = func() {
+		// Acquiring actions lock inside reclaim proves lock was released first.
+		if !service.actions.TryLock() {
+			t.Error("reclaimHiddenProbe invoked while service.actions lock was held")
+			return
+		}
+		service.actions.Unlock()
+		reclaims++
+	}
+	// Ordinary call without pending health verification does nothing.
+	if res := service.ReadyForUpdate(); !res.OK || reclaims != 0 {
+		t.Fatalf("ordinary ack = %+v reclaims=%d", res, reclaims)
+	}
+
+	service.updatedBuild, service.updateToken = appinfo.BuildID, "fake-token"
+	service.updateHealthFile = update.Files(service.options.executable).Health
+	core.status.Connection.Path = pathsel.PathOffline
+	service.syncUpdateRepairHold()
+
+	// Invalid build, unready listener, persistence failure, and bad signal path preserve pending state.
+	service.updatedBuild = "20261208.052099"
+	if res := service.ReadyForUpdate(); res.OK || reclaims != 0 || service.updateHealthFile == "" || !queue.updateHeld {
+		t.Fatalf("invalid build ack = %+v reclaims=%d", res, reclaims)
+	}
+	service.updatedBuild = appinfo.BuildID
+	core.status.Running = false
+	if res := service.ReadyForUpdate(); res.OK || reclaims != 0 || service.updateHealthFile == "" || !queue.updateHeld {
+		t.Fatalf("stopped core ack = %+v reclaims=%d", res, reclaims)
+	}
+	core.status.Running = true
+	core.updateResultErr = errors.New("disk full")
+	if res := service.ReadyForUpdate(); res.OK || reclaims != 0 || service.updateHealthFile == "" || !queue.updateHeld {
+		t.Fatalf("persist failure ack = %+v reclaims=%d", res, reclaims)
+	}
+	core.updateResultErr = nil
+	blocker := filepath.Join(t.TempDir(), "blocker-file")
+	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service.updateHealthFile = filepath.Join(blocker, "health")
+	if res := service.ReadyForUpdate(); res.OK || reclaims != 0 || service.updateHealthFile == "" || !queue.updateHeld {
+		t.Fatalf("signal failure ack = %+v reclaims=%d", res, reclaims)
+	}
+
+	// Valid ack succeeds once, releases repair hold, and calls reclaim once.
+	service.updateHealthFile = update.Files(service.options.executable).Health
+	if res := service.ReadyForUpdate(); !res.OK || reclaims != 1 || queue.updateHeld {
+		t.Fatalf("valid ack = %+v reclaims=%d hold=%t", res, reclaims, queue.updateHeld)
+	}
+	if core.Settings().UpdatedBuildID != appinfo.BuildID {
+		t.Fatal("durable success banner metadata missing")
+	}
+	// Duplicate ack is a no-op.
+	if res := service.ReadyForUpdate(); !res.OK || reclaims != 1 {
+		t.Fatalf("duplicate ack = %+v reclaims=%d", res, reclaims)
+	}
+}

@@ -112,6 +112,13 @@ code, .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-
 .live-badge[data-state="offline"] { color: var(--colorStatusDangerForeground1); }
 .live-badge[data-state="disabled"] { color: var(--colorNeutralForeground3); }
 .live-badge.pulse .status-dot { animation: pulse-dot 2.8s ease-in-out infinite; }
+:root[data-icontext-paused="true"] .live-badge.pulse .status-dot,
+.live-badge[data-paused="true"].pulse .status-dot,
+:root[data-icontext-paused="true"] .route-link.active::after,
+:root[data-icontext-paused="true"] .refreshing,
+:root[data-icontext-paused="true"] .folder-sync-spin {
+  animation-play-state: paused;
+}
 .service-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; flex-shrink: 0; }
 .fluent-root .status-tile { gap: 4px; padding: 12px 16px; min-height: 104px; }
 .service-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }

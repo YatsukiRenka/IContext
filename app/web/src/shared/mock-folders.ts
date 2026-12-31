@@ -10,14 +10,14 @@ const tree: Record<string, string[]> = {
   [mockProfile + "\\Documents"]: ["customer-platform"],
   [mockProfile + "\\Documents\\customer-platform"]: ["services"],
   [mockProfile + "\\Documents\\customer-platform\\services"]: ["search-project"],
-  "D:\\": ["Archive", "Work"],
+  "D:\\": ["Archive", "Projects", "Work"],
+  "D:\\Projects": ["IContext", "agent-toolkit", "desktop-client", "docs-site"],
   [mockWork]: [".private", "api-service", "cloud-console", "IContext", "legacy-tools", "mobile-app", "packages", "playground", "recovered-project"],
   [mockWork + "\\packages"]: ["design-tokens", "shared-utils"],
   [mockWork + "\\api-service"]: ["src", "tests"],
   [mockWork + "\\playground"]: ["examples", "experiments"],
   [mockWork + "\\playground\\examples"]: ["a-project-with-a-long-name-for-path-preview"],
-  "E:\\": ["Code", "Projects"],
-  "E:\\Code": ["IContext", "agent-toolkit"],
+  "E:\\": ["Backups", "Shared"],
   "D:\\Archive": Array.from({ length: 2012 }, (_, index) => "project-" + String(index + 1).padStart(4, "0")),
 };
 const directories = new Set(Object.entries(tree).flatMap(([parent, children]) => [parent, ...children.map(name => parent.replace(/\\$/, "") + "\\" + name)]).map(folderPathKey));

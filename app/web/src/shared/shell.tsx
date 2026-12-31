@@ -5,6 +5,7 @@ import {
 } from "@fluentui/react-components";
 import { LayerRegular, NavigationRegular, PanelLeftContractRegular } from "@fluentui/react-icons";
 import { LiveBadge } from "./components";
+import { formatVersionLabel } from "./format";
 import { useI18n } from "./i18n";
 import type { HealthState } from "./types";
 
@@ -48,7 +49,7 @@ export function AppShell({ items, page, onNavigate, state, children, product = "
             <LiveBadge state={state} pulse={state === "ok"}><span className="nav-status-label">{stateText}</span></LiveBadge>
           </div>
         </Tooltip>
-        <div className="nav-machine"><span>{t(product === "客户端" ? "本机客户端" : "本机服务")}</span><span>v{version.replace(/^v/, "")}</span></div>
+        <div className="nav-machine"><span>{t(product === "客户端" ? "本机客户端" : "本机服务")}</span><span>v{formatVersionLabel(version.replace(/^v/, ""), t)}</span></div>
       </NavDrawerFooter>
     </NavDrawer>
     <div className="app-workspace">

@@ -40,6 +40,10 @@ type fakeCore struct {
 	dashboard                                          metrics.Dashboard
 	dashboardErr                                       error
 	dashboardRange                                     string
+	codebases                                          []metrics.Codebase
+	codebasesErr                                       error
+	codebasesCalls                                     int
+	codebasesFn                                        func(context.Context) ([]metrics.Codebase, error)
 }
 
 func (core *fakeCore) CheckUpdate(context.Context, string) (update.Manifest, bool, error) {
@@ -91,6 +95,19 @@ func (core *fakeCore) Dashboard(value string) (metrics.Dashboard, error) {
 	defer core.mu.Unlock()
 	core.dashboardRange = value
 	return core.dashboard, core.dashboardErr
+}
+
+func (core *fakeCore) CodebaseInventory(ctx context.Context) ([]metrics.Codebase, error) {
+	core.mu.Lock()
+	core.codebasesCalls++
+	fn := core.codebasesFn
+	rows := append([]metrics.Codebase{}, core.codebases...)
+	err := core.codebasesErr
+	core.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return rows, err
 }
 
 func (core *fakeCore) Settings() config.Client {

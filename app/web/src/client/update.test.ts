@@ -117,7 +117,7 @@ describe("remote update settings", () => {
     status = await bridge.Status();
     await render();
     expect(host.textContent).toContain("已是最新");
-    status = { ...status, build_id: "", version: "0.1.0" };
+    status = { ...status, build_id: "", version: "0.2.0" };
     await render();
     expect(host.textContent).toContain("开发构建不参与更新");
     expect(button("检查更新").disabled).toBe(true);

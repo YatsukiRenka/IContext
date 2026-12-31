@@ -32,8 +32,9 @@ type Gateway struct {
 	headerTimeout    time.Duration
 	pingInterval     time.Duration
 	mu               sync.Mutex
+	transitionMu     sync.Mutex
 	sessions         map[string]map[*gatewaySession]struct{}
-	activity         map[string]ClientSnapshot
+	activity         map[string]*clientActivity
 	clientListener   func(ClientSnapshot)
 	buildListener    func(string, string, string)
 	updateBundle     *updateproto.Bundle
@@ -44,6 +45,8 @@ type gatewaySession struct {
 	cancel      context.CancelFunc
 	conn        net.Conn
 	fingerprint string
+	activity    *clientActivity
+	revoked     bool
 	rtt         time.Duration
 	rttMeasured bool
 }
@@ -69,7 +72,7 @@ func NewGateway(server config.Server, clients *registry.Registry) (*Gateway, err
 		targets: targets, handshakeTimeout: handshakeTimeout,
 		headerTimeout: headerTimeout, pingInterval: 15 * time.Second,
 		sessions: make(map[string]map[*gatewaySession]struct{}),
-		activity: make(map[string]ClientSnapshot),
+		activity: make(map[string]*clientActivity),
 	}
 	clients.SetChangeListener(gateway.registryChanged)
 	return gateway, nil
@@ -203,7 +206,7 @@ func (gateway *Gateway) handleStream(session *gatewaySession, stream *yamux.Stre
 	if err := gateway.writeStatus(stream, StatusOK); err != nil {
 		return
 	}
-	metered := &meteredStream{Stream: stream, gateway: gateway, session: session}
+	metered := &meteredStream{Stream: stream, activity: session.activity}
 	copyBoth(session.ctx, metered, backend)
 }
 
@@ -309,13 +312,17 @@ func (gateway *Gateway) writeStatus(stream *yamux.Stream, status byte) error {
 
 func (gateway *Gateway) registryChanged(fingerprint string) {
 	gateway.mu.Lock()
-	if gateway.clients.IsAllowed(fingerprint) {
-		gateway.mu.Unlock()
-		return
-	}
 	sessions := make([]*gatewaySession, 0, len(gateway.sessions[fingerprint]))
 	for session := range gateway.sessions[fingerprint] {
 		sessions = append(sessions, session)
+	}
+	gateway.mu.Unlock()
+	if len(sessions) == 0 || gateway.clients.IsAllowed(fingerprint) {
+		return
+	}
+	gateway.mu.Lock()
+	for _, session := range sessions {
+		session.revoked = true
 	}
 	gateway.mu.Unlock()
 	for _, session := range sessions {

@@ -54,6 +54,14 @@ The chosen route determines where embedding input is processed. See [Security](s
 
 The desktop GUI supports English and Simplified Chinese. Its language selector offers Follow system, English, and 简体中文; its appearance selector offers Light, Dark, and System.
 
+## Desktop shell and resource lifecycle
+
+- **On-demand WebView2 window**: Starting with `-minimized` keeps the process in the system tray without launching WebView2. Closing the window hides it immediately and reclaims WebView2 resources after a 15-second grace period in the tray.
+- **Hidden post-update probe**: Minimized post-update health checks open a temporary hidden verification window (`/?probe=1`) and reclaim it immediately after readiness is acknowledged.
+- **Visibility- and page-aware UI**: Polling, elapsed timers, count-up transitions, and CSS animations suspend while hidden, inactive pages stop polling dashboard and local codebase endpoints, and chart geometry is memoized.
+- **Bundled Wails runtime**: `app/third_party/wails-v3` provides a patched Wails v3.1.0 runtime (patches in `app/third_party/patches/`) for explicit COM/GDI cleanup and non-fatal WebView2 initialization errors so background services stay available if the WebView2 runtime fails to start.
+- **Backend steady-state efficiency**: Client `LastSeen` persistence is batched so authorization reads remain available during persistence I/O, per-client traffic accounting uses atomic counters, health and Prometheus checks reuse pooled HTTP connections, codebase inventory uses a single lightweight query, and relay and port checks are event-driven with cooldowns.
+
 ## Local service endpoints
 
 | Service | Default endpoint |

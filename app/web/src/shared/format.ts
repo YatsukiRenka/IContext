@@ -46,3 +46,7 @@ export function formatBuild(build: string): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   return time.getFullYear() + "-" + pad(time.getMonth() + 1) + "-" + pad(time.getDate()) + " " + pad(time.getHours()) + ":" + pad(time.getMinutes());
 }
+
+export function formatVersionLabel(version: string, t: (key: string) => string): string {
+  return version.replace(/ · (?:构建|Build) /, ` · ${t("构建")} `);
+}

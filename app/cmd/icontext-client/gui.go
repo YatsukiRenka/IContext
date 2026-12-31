@@ -63,6 +63,19 @@ func runClientGUI(args []string, output io.Writer) error {
 	return launchGUI(options, executable)
 }
 
+func clientShellOptions(options guiOptions, service *ClientService) gui.Options {
+	warmProbe := options.minimized && options.updatedBuild != "" && options.updateHealth != "" && options.updateToken != ""
+	return gui.Options{
+		Name: clientAppName, Title: clientTitle, Assets: client.Assets,
+		StartHidden: options.minimized, WarmStartHidden: warmProbe,
+		ThemeStore: config.NewClientThemeStore(options.dataDir),
+		Services: []application.Service{
+			application.NewService(service),
+			application.NewService(appinfo.NewStatusService(clientAppName, appinfo.DisplayVersion())),
+		},
+	}
+}
+
 func launchGUI(options guiOptions, executable string) error {
 	release := func() {}
 	if options.updatedBuild == "" && options.failedBuild == "" {
@@ -91,7 +104,11 @@ func launchGUI(options guiOptions, executable string) error {
 			if err := startUpdateHelper(executable, manifest, shell == nil || !shell.Visible(), options.dataDir); err != nil {
 				return err
 			}
-			application.InvokeAsync(application.Get().Quit)
+			if shell != nil {
+				shell.Quit()
+			} else {
+				application.InvokeAsync(application.Get().Quit)
+			}
 			return nil
 		},
 		readLogs: func() ([]string, error) {
@@ -101,17 +118,11 @@ func launchGUI(options guiOptions, executable string) error {
 			return tailLogFile(filepath.Join(options.dataDir, "logs", "mcp-index.log"))
 		},
 	})
-	shell, err = gui.New(gui.Options{
-		Name: clientAppName, Title: clientTitle, Assets: client.Assets, StartHidden: options.minimized,
-		ThemeStore: config.NewClientThemeStore(options.dataDir),
-		Services: []application.Service{
-			application.NewService(service),
-			application.NewService(appinfo.NewStatusService(clientAppName, appinfo.DisplayVersion())),
-		},
-	})
+	shell, err = gui.New(clientShellOptions(options, service))
 	if err != nil {
 		return err
 	}
+	service.options.reclaimHiddenProbe = shell.ReclaimHiddenProbe
 	log, err := openClientLog(filepath.Join(options.dataDir, "logs", "client.log"))
 	if err != nil {
 		return err
@@ -204,10 +215,10 @@ func (service *ClientService) trackTray() {
 	defer ticker.Stop()
 	previous := ""
 	for {
-		status := service.Status()
-		if status.Tray != previous && service.tray != nil {
-			service.tray.SetState(gui.State(status.Tray), trayTooltip(status))
-			previous = status.Tray
+		status := service.trayStatus()
+		if status.tray != previous && service.tray != nil {
+			service.tray.SetState(gui.State(status.tray), trayTooltip(status))
+			previous = status.tray
 		}
 		select {
 		case <-service.ctx.Done():
@@ -217,13 +228,13 @@ func (service *ClientService) trackTray() {
 	}
 }
 
-func trayTooltip(status StatusResponse) string {
+func trayTooltip(status traySnapshot) string {
 	state := "\u672a\u8fde\u63a5"
-	if status.Path == "lan" {
+	if status.path == "lan" {
 		state = "\u5df2\u8fde\u63a5\u00b7\u5c40\u57df\u7f51"
-	} else if status.Path == "relay" {
+	} else if status.path == "relay" {
 		state = "\u5df2\u8fde\u63a5\u00b7\u4e2d\u8f6c"
-	} else if status.Connecting {
+	} else if status.connecting {
 		state = "\u6b63\u5728\u8fde\u63a5"
 	}
 	return clientTitle + " - " + state
